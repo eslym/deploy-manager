@@ -744,11 +744,40 @@ try {
   await button("Account").click();
   await authPage.getByRole("link", { name: "Change password" }).click();
   await authPage.waitForURL("**/account/password");
-  await authPage.getByLabel("Current password").fill(testPassword);
+  const currentField = authPage.getByLabel("Current password");
+  const nextField = authPage.getByLabel("New password");
+  const backToDashboard = authPage.getByRole("link", { name: /Dashboard/ });
+  for (const theme of ["light", "dark"]) {
+    await currentField.waitFor();
+    if (await authPage.evaluate(() => getComputedStyle(document.documentElement).colorScheme) !== theme)
+      throw new Error(`Password page lost ${theme} theme`);
+    for (const width of [1280, 320]) {
+      await authPage.setViewportSize({ width, height: 800 });
+      await assertFitsViewport(authPage, "Change password");
+    }
+    if (theme === "light") {
+      await backToDashboard.press("Enter");
+      await button("Switch to dark theme").press("Enter");
+      await button("Account").press("Enter");
+      await authPage.getByRole("link", { name: "Change password" }).press("Enter");
+    }
+  }
+  await backToDashboard.press("Tab");
+  if (!await currentField.evaluate(el => el.matches(":focus-visible"))) throw new Error("Missing password keyboard focus");
+  await currentField.fill("Rejected current password");
   const changedPassword = "A new and very secure password 2026!";
+  await nextField.fill(changedPassword);
+  await nextField.press("Enter");
+  await authPage.getByRole("alert").filter({ hasText: /password was not accepted/i }).waitFor();
+  if (!await currentField.evaluate(el => el === document.activeElement) || await currentField.inputValue() || await nextField.inputValue())
+    throw new Error("Rejected change must clear passwords and focus the retry field");
+  await authPage.setViewportSize({ width: 1280, height: 900 });
+  await currentField.fill(testPassword);
   await authPage.getByLabel("New password").fill(changedPassword);
   await authPage.getByRole("button", { name: "Change password" }).click();
   await authPage.getByText(/Password changed/).waitFor({ timeout: 60000 });
+  if (!await authPage.getByRole("button", { name: "Continue to sign in" }).evaluate(el => el === document.activeElement))
+    throw new Error("Password change did not move focus to sign-in");
   await authPage.waitForTimeout(50);
   if (!authOutcomeCodes.includes("auth.password_change_started") || !authOutcomeCodes.includes("auth.password_changed")) throw new Error(`password change did not use authentication outcome envelopes: ${authOutcomeCodes}`);
   if (JSON.stringify(repositoryKeyState()) !== JSON.stringify(repositoryKeysBeforeCredentials)) throw new Error("password change altered repository key master/ciphertext or usability");

@@ -299,6 +299,18 @@ async function assertCacheClearFailureFeedback(page, projectID) {
   const storage = page.getByRole("region", { name: "Repository storage" });
   const dialog = storage.getByRole("dialog");
   const clearURL = `**/api/projects/${projectID}/cache/recreate`;
+  const trigger = storage.getByRole("button", { name: "Clear cache…" });
+  for (const [width, theme] of [[360, "dark"], [1280, "light"]]) {
+    await page.getByRole("button", { name: `Switch to ${theme} theme` }).press("Enter");
+    await page.setViewportSize({ width, height: 740 });
+    await trigger.press("Enter");
+    await dialog.getByText(/Fixture site/).waitFor();
+    await dialog.getByText(/Live files stay in place/).waitFor();
+    await assertFitsViewport(page, "Project cache confirmation", dialog);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.activeElement?.id === "cache-recreate-trigger");
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
   let clearRequests = 0;
   let failRefresh = true;
   await page.route(clearURL, async route => {
@@ -336,6 +348,15 @@ async function assertCacheClearFailureFeedback(page, projectID) {
     await dialog.waitFor({ state: "detached" });
     await page.waitForFunction(() => document.activeElement?.id === "cache-recreate-trigger");
     if (clearRequests !== 2) throw new Error("recovering the size refresh repeated cache clearing");
+    await page.route(clearURL, route => route.fulfill({
+      status: 503, json: outcome("project.cache_recovery_required", "Repository cache recovery is required.", null)
+    }), { times: 1 });
+    await trigger.press("Enter");
+    await dialog.getByRole("button", { name: "Clear cache", exact: true }).press("Enter");
+    await dialog.getByRole("alert").filter({ hasText: /restart Deploy Manager/ }).waitFor();
+    await page.keyboard.press("Escape");
+    await storage.getByRole("alert").filter({ hasText: /restart Deploy Manager/ }).waitFor();
+    if (await trigger.isEnabled()) throw new Error("cache clearing available before recovery");
   } finally {
     await page.unroute(clearURL);
     await page.unroute("**/api/projects");
@@ -346,12 +367,14 @@ async function assertPostApprovalCreateFailure(page, origin, hostChanges = false
   let approved = false;
   let approvals = 0;
   let creations = 0;
-  let fingerprint = "SHA256:verified-host";
+  let fingerprint = `SHA256:${"a".repeat(43)}`;
+  const host = `${"a".repeat(60)}.example`;
+  const url = `ssh://git@${host}:2222/owner/site.git`;
   await page.route("**/api/ssh-hosts", route => route.fulfill({
     status: 200,
     contentType: "application/json",
     body: JSON.stringify(outcome("ssh_host.listed", "SSH hosts loaded.", [{
-      host: "host.example", port: 22, fingerprint,
+      host, port: 2222, fingerprint,
       warning: approved ? "" : "Verify the SSH host independently.", trusted: approved
     }]))
   }));
@@ -373,14 +396,22 @@ async function assertPostApprovalCreateFailure(page, origin, hostChanges = false
       }
       return route.fulfill({ status: 502, contentType: "application/json", body: JSON.stringify(outcome("git.authentication_failed", "Repository authentication failed.")) });
     }
-    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(outcome("project.created", "Project created.", { id: "ssh-approved-retry", name: "Approved host project", url: "git@host.example:owner/site.git", keyId: "fixture-key", lastFetched: null, gitCacheBytes: 0, lfsCacheBytes: 0 })) });
+    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(outcome("project.created", "Project created.", { id: "ssh-approved-retry", name: "Approved host project", url, keyId: "fixture-key", lastFetched: null, gitCacheBytes: 0, lfsCacheBytes: 0 })) });
   });
   try {
     await page.goto(`${origin}/dashboard/projects`, { waitUntil: "domcontentloaded" });
     await page.getByLabel("Project name").fill("Approved host project");
-    await page.getByLabel("Repository URL").fill("git@host.example:owner/site.git");
+    await page.getByLabel("Repository URL").fill(url);
     await page.getByLabel("SSH key").selectOption("fixture-key");
-    await page.getByRole("button", { name: "Add repository" }).click();
+    if (hostChanges) {
+      await page.getByRole("button", { name: "Switch to dark theme" }).press("Enter");
+      await page.setViewportSize({ width: 360, height: 740 });
+    }
+    await page.getByRole("button", { name: "Add repository" }).press("Enter");
+    const verification = page.getByRole("dialog", { name: "Verify this SSH host" });
+    for (const value of [host, "2222", fingerprint]) await verification.getByText(value, { exact: true }).waitFor();
+    await assertFitsViewport(page, "SSH verification", verification);
+    if (!await verification.getAttribute("aria-describedby")) throw new Error("SSH verification lacks independent verification guidance");
     await page.getByRole("dialog").getByRole("button", { name: /Approve/ }).click();
     if (hostChanges) {
       await page.getByRole("dialog").getByText("SHA256:changed-after-approval", { exact: true }).waitFor();
@@ -392,11 +423,15 @@ async function assertPostApprovalCreateFailure(page, origin, hostChanges = false
       if (failure !== "Repository authentication failed.") throw new Error(`successful host approval masked the repository failure: ${failure}`);
       await page.waitForFunction(() => document.activeElement?.id === "add-repository-button");
       if (approvals !== 1 || creations !== 2) throw new Error("unexpected request sequence after approved-host repository failure");
-      if (await page.getByLabel("Project name").inputValue() !== "Approved host project" || await page.getByLabel("Repository URL").inputValue() !== "git@host.example:owner/site.git" || await page.getByLabel("SSH key").inputValue() !== "fixture-key") throw new Error("repository failure after approval cleared the project form");
+      if (await page.getByLabel("Project name").inputValue() !== "Approved host project" || await page.getByLabel("Repository URL").inputValue() !== url || await page.getByLabel("SSH key").inputValue() !== "fixture-key") throw new Error("repository failure after approval cleared the project form");
       await page.getByText(/selected SSH key has read access/i).waitFor();
       await page.getByRole("button", { name: "Retry clone" }).press("Enter");
     }
     await page.waitForURL("**/dashboard/projects/ssh-approved-retry");
+    if (hostChanges) {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
+    }
     if (approvals !== (hostChanges ? 2 : 1) || creations !== 3) throw new Error("repository retry did not follow the current host approval");
   } finally {
     await page.unroute("**/api/projects");
@@ -900,7 +935,7 @@ try {
     const acceptedCleanup = page.waitForResponse(response => response.url().endsWith(`/api/projects/${id}/delete`));
     await page.getByRole("button", { name: "Confirm delete", exact: true }).click();
     if ((await acceptedCleanup).status() !== 503) throw new Error("verified cleanup-pending fixture did not run");
-    await page.getByRole("alert").filter({ hasText: "Project deletion was accepted, but cache cleanup is still pending." }).waitFor();
+    await page.getByRole("alert").filter({ hasText: "Project deletion was accepted, but cache cleanup is still pending." }).filter({ hasText: "Fixture site" }).waitFor();
     if (await page.getByRole("button", { name: "Delete project", exact: true, disabled: false }).count()) throw new Error("accepted deletion was offered again while cleanup was pending");
     await page.unroute(projectDeleteURL);
     console.log("combined-binary project outcome browser slice passed: project create, cached refs, refresh, cache clearing, and verified cleanup acceptance");
