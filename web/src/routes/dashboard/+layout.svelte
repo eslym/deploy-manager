@@ -2,6 +2,7 @@
 	import { afterNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import {
+		Activity,
 		ChevronDown,
 		KeyRound,
 		LayoutGrid,
@@ -21,6 +22,7 @@
 	let status = $state('');
 	const destinations = [
 		{ href: '/dashboard/projects', label: 'Projects', icon: LayoutGrid },
+		{ href: '/dashboard/activity', label: 'Activity', icon: Activity },
 		{ href: '/dashboard/keys', label: 'Repository keys', icon: KeyRound },
 		{ href: '/dashboard/ssh-hosts', label: 'SSH hosts', icon: Server }
 	];

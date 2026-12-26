@@ -112,6 +112,8 @@ below. Statuses shown with multiple values depend on the route or failure stage;
 | `auth.registration_expired`                                                                                                                                                                                                                                                                                      | 410                                                                   |
 | `auth.registration_conflict`                                                                                                                                                                                                                                                                                     | 409                                                                   |
 | `auth.capacity_exceeded`                                                                                                                                                                                                                                                                                         | 429                                                                   |
+| `activity.listed`, `activity.loaded` | 200 |
+| `job.not_found` | 404 |
 | `deployment.listed`, `deployment.root_loaded`, `deployment.paused`, `deployment.moved`, `deployment.deleted`                                                                                                                                                                                                     | 200                                                                   |
 | `deployment.created`                                                                                                                                                                                                                                                                                             | 201                                                                   |
 | `deployment.queued`, `deployment.hard_redeploy_queued`, `deployment.target_changed`, `deployment.rollback_queued`, `deployment.resumed`                                                                                                                                                                          | 202                                                                   |
@@ -174,6 +176,8 @@ described in the route sections below. `null` is JSON null, not an omitted field
 | POST `/api/deployments/{id}/hard-redeploy` | 202 | `deployment.hard_redeploy_queued` | Hard re-deploy queued. | Existing queued response |
 | POST `/api/deployments/{id}/target` | 202 | `deployment.target_changed` | Target changed. Publication queued. | Existing queued response |
 | GET `/api/deployments/{id}/jobs` | 200 | `job.listed` | Jobs loaded. | Job array |
+| GET `/api/activity` | 200 | `activity.listed` | Activity loaded. | Activity page |
+| GET `/api/activity/{id}` | 200 | `activity.loaded` | Job log loaded. | `{log}` |
 | GET `/api/deployments/{id}/history` | 200 | `deployment.history_loaded` | Commit history loaded. | Existing commits, page, hasMore |
 | POST `/api/deployments/{id}/rollback` | 202 | `deployment.rollback_queued` | Rollback queued. | Existing queued response |
 | POST `/api/deployments/{id}/pause` | 200 | `deployment.paused` | Automatic deployment paused. | Existing `automationPaused` |
@@ -206,6 +210,7 @@ on route and failure stage as follows; entries with alternatives are intentional
 | `request.policy_rejected` | 403 | Policy or confirmation rejected, including unsafe internal LFS destinations. |
 | `request.origin_rejected` | 403 | Request Origin is not allowed. |
 | `request.not_found` | 404 | Resource or application route not found. |
+| `job.not_found` | 404 | Job no longer available. |
 | `request.method_not_allowed` | 405 | Unsupported method; preserves `Allow`. |
 | `request.too_large` | 413 or existing 400 | Explicit body bounds return 413; shared decoder can retain 400. |
 | `request.json_required` | 415 | JSON media type is required. |
@@ -543,6 +548,34 @@ structured event stream.
 
 **Queued response:** `{"jobId":"<job-id>","status":"queued"}`.
 This confirms queue acceptance, not successful publication.
+
+### Cross-project activity
+
+Both reads require a dashboard session. `GET /api/activity` returns
+`activity.listed` with `data: {jobs, nextCursor?}`. Each entry is a Job
+without `log`, plus `projectId`, `projectName` and `deploymentName`. Only
+retained jobs for existing deployments are included. An unknown project
+or no matches yields `jobs: []`.
+
+Optional query parameters, each at most once:
+
+- `project`: 32 hexadecimal digits identifying a project.
+- `result`: `queued`, `running`, `succeeded`, `failed`, `noop` or `superseded`.
+- `limit`: canonical decimal 1–100 (default 25).
+- `cursor`: the previous page's `nextCursor`, passed unchanged with the same
+  filters. Omitted from the response at the end.
+
+Filters intersect before pagination. Jobs sort by creation time descending,
+then ID descending. The cursor excludes that row and everything newer, even
+if the row expires. Pages are not snapshots: refresh from the start to see
+new arrivals and changed results. This query does not use the per-deployment
+100-job history window.
+
+`GET /api/activity/{id}` takes a job ID and no query parameters. It returns
+`activity.loaded` with `data: {log}` containing only that job's sanitized
+text, or 404 `job.not_found` after retention cleanup or deployment removal.
+Invalid IDs, malformed cursors, invalid values, duplicate or unknown parameters
+return 400 `request.invalid` on these routes.
 
 ### Route inventory
 
