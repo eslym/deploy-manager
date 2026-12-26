@@ -883,6 +883,8 @@ try {
   if ((await secondTab.locator("body").innerText()).includes(rotatedGiteaSecret)) {
     throw new Error("webhook rotation secret was exposed in the second tab");
   }
+  // Return Chromium's foreground frame rate to the page driving the remaining actions.
+  await secondTab.close();
   if (await sendGitea(firstGiteaSecret, "browser-gitea-old") !== 401) throw new Error("old Gitea secret still authenticated after rotation");
   if (await sendGitea(rotatedGiteaSecret, "browser-gitea-new") !== 200) throw new Error("rotated Gitea secret did not authenticate a push");
   if (process.env.LIVE_UPDATES_ONLY === "true") {
