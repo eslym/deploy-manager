@@ -41,6 +41,10 @@
 	let name = $state('');
 	let url = $state('');
 	let keyId = $state('');
+	let origin = $derived(parseRepositoryUrl(url.trim()));
+	let keysLoaded = $state(false);
+	let retry = $state(false);
+	let guidance = $state('');
 	let error = $state('');
 	let projectsReadError = $state('');
 	let keysReadError = $state('');
@@ -161,36 +165,56 @@
 			) ?? null
 		);
 	}
-	async function createProject(event: SubmitEvent) {
-		event.preventDefault();
-		if (busy) return;
-		approvalSubmitter = event.submitter instanceof HTMLElement ? event.submitter : undefined;
-		busy = true;
+	function resetFailure() {
 		error = '';
-		const origin = parseRepositoryUrl(url);
-		const createValues = { name, url, keyId: origin.kind === 'ssh' ? keyId : '' };
+		guidance = '';
+		retry = false;
+	}
+	async function clone(createValues: NonNullable<typeof pendingCreate>) {
 		try {
 			const created: Project = (await sdk.projects.create(createValues)).data;
 			await goto(`/dashboard/projects/${encodeURIComponent(created.id)}`);
 		} catch (cause) {
-			if (origin.kind === 'ssh' && serverErrorCode(cause) === 'ssh_host.approval_required') {
-				error =
-					'Host key not approved. Verify the fingerprint in SSH host warnings independently before approving it.';
-			}
-			if (origin.kind === 'ssh') {
+			const code = serverErrorCode(cause);
+			error = cause instanceof Error ? cause.message : 'Could not add repository.';
+			retry = code !== 'request.invalid';
+			if (code === 'git.authentication_failed') {
+				guidance = createValues.keyId
+					? 'Check that the selected SSH key has read access to this repository.'
+					: 'Use a public HTTPS repository or switch to SSH for private access.';
+			} else if (code === 'ssh_host.approval_required') {
 				try {
-					const observed = await findObservedHost(url);
+					const observed = await findObservedHost(createValues.url);
 					if (observed) {
 						pendingCreate = createValues;
 						observedHost = observed;
-						error = '';
+						resetFailure();
 						return;
 					}
 				} catch {
 					// Preserve the original create error if host details cannot be loaded.
 				}
+				guidance = 'Review SSH host warnings and verify the fingerprint before retrying.';
+			} else if (retry) {
+				guidance = 'Check the repository address and availability before retrying.';
 			}
-			error = cause instanceof Error ? cause.message : 'Could not add repository.';
+		}
+	}
+	async function createProject(event: SubmitEvent) {
+		event.preventDefault();
+		if (busy) return;
+		resetFailure();
+		url = url.trim();
+		if (/^https?:\/\/[^/]*@/i.test(url) || (/^https?:/i.test(url) && /[?#]/.test(url))) {
+			url = '';
+			error = 'Use a public HTTPS URL without credentials, query parameters or fragments.';
+			document.getElementById('repository-url')?.focus();
+			return;
+		}
+		approvalSubmitter = event.submitter instanceof HTMLElement ? event.submitter : undefined;
+		busy = true;
+		try {
+			await clone({ name, url, keyId: origin.kind === 'ssh' ? keyId : '' });
 		} finally {
 			busy = false;
 		}
@@ -236,27 +260,10 @@
 			pendingCreate = null;
 			observedHost = null;
 			approvalError = '';
-			try {
-				const created: Project = (await sdk.projects.create(createSnapshot)).data;
-				await goto(`/dashboard/projects/${encodeURIComponent(created.id)}`);
-			} catch (cause) {
-				if (serverErrorCode(cause) === 'ssh_host.approval_required') {
-					try {
-						const refreshed = await findObservedHost(createSnapshot.url);
-						if (refreshed) {
-							pendingCreate = createSnapshot;
-							observedHost = refreshed;
-							return;
-						}
-					} catch {
-						// Show the original repository error if the warning cannot be loaded.
-					}
-				}
-				error = cause instanceof Error ? cause.message : 'Could not add repository.';
-				restoreApprovalFocus();
-			}
+			await clone(createSnapshot);
 		} finally {
 			busy = false;
+			if (error) restoreApprovalFocus();
 		}
 	}
 	function cancelHostApproval() {
@@ -310,6 +317,7 @@
 					return;
 				}
 				repositoryKeys = items ?? [];
+				keysLoaded = true;
 				keysReadError = '';
 			}
 		});
@@ -466,72 +474,96 @@
 			> before retrying.
 		</p>
 	{/if}
-	{#if error}<p
-			role="alert"
-			class="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
+	<section class="creator mt-8 p-5 text-sm sm:p-6" aria-labelledby="creator-title">
+		<h2 id="creator-title" class="flex items-center gap-2">
+			<FolderGit2 size={21} class="text-(--accent)" />Add a repository
+		</h2>
+		<p class="mt-1 text-(--muted)">
+			Clone the repository now. Add a deployment later to publish it.
+		</p>
+		<form
+			class="mt-5 grid gap-4 sm:grid-cols-[1fr_2fr]"
+			onsubmit={createProject}
+			oninput={resetFailure}
 		>
-			{error}
-		</p>{/if}
-	{#if keysReadError}<p
-			role="alert"
-			class="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-		>
-			{keysReadError}
-		</p>{/if}
-	<section class="mt-8 rounded-xl border border-[#e1e6df] bg-white p-5">
-		<h2 class="m-0 text-xl font-semibold text-[#243528]">Add a repository</h2>
-		<form class="mt-4 grid gap-4 sm:grid-cols-2" onsubmit={createProject}>
-			<label class="grid gap-1 text-sm font-medium text-[#354238]"
+			<label
 				>Project name<input
 					id="project-name"
-					class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
+					placeholder="Documentation"
+					disabled={busy}
 					bind:value={name}
 					required
 					maxlength="100"
 				/></label
 			>
-			<label class="grid gap-1 text-sm font-medium text-[#354238]"
+			<label
 				>Repository URL<input
-					class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
+					id="repository-url"
+					class="mono"
+					disabled={busy}
+					autocomplete="off"
+					spellcheck="false"
+					aria-describedby="repository-help"
 					bind:value={url}
-					placeholder="https://example.com/owner/site.git or ssh://user@example.com:22/owner/site.git"
+					placeholder="https://example.com/team/docs.git"
 					required
 				/></label
 			>
-			{#if parseRepositoryUrl(url).kind === 'ssh'}
-				<p class="text-sm text-[#58645b] sm:col-span-2">
-					Need a key? <a class="font-semibold text-[#214c30] underline" href="/dashboard/keys"
-						>Manage repository keys</a
-					>. If the host is unrecognized,
-					<a class="font-semibold text-[#214c30] underline" href="/dashboard/ssh-hosts"
-						>review SSH host warnings</a
-					>.
-				</p>
-				<label class="grid gap-1 text-sm font-medium text-[#354238]"
+			<p id="repository-help" class="-mt-2 text-(--muted) sm:col-start-2">
+				Use public HTTPS or SSH, including <code>git@example.com:team/docs.git</code>.
+			</p>
+			{#if origin.kind === 'ssh'}
+				<label class="sm:col-span-2"
 					>SSH key
-					<select
-						class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
-						bind:value={keyId}
-						required
-					>
-						<option value="">Choose a key</option>
+					<select disabled={busy || !repositoryKeys.length} bind:value={keyId} required>
+						<option value=""
+							>{repositoryKeys.length
+								? 'Choose a key'
+								: keysReadError
+									? 'Keys unavailable'
+									: keysLoaded
+										? 'No repository keys yet'
+										: 'Loading keys…'}</option
+						>
 						{#each repositoryKeys as key (key.id)}<option value={key.id}
 								>{key.name} · {key.fingerprint}</option
 							>{/each}
 					</select>
 				</label>
+				<p class="text-(--muted) sm:col-span-2">
+					<a href="/dashboard/keys">Manage repository keys</a> or
+					<a href="/dashboard/ssh-hosts">review SSH host warnings</a>.
+				</p>
 			{/if}
-			<button
-				id="add-repository-button"
-				class="min-h-11 w-fit rounded-lg bg-[#214c30] px-5 font-semibold text-white disabled:opacity-60"
-				disabled={busy}>Add repository</button
-			>
+			{#if keysReadError && (origin.kind === 'ssh' || selectedKeyId)}
+				<p role="alert" class="text-(--err) sm:col-span-2">
+					{keysReadError}
+					<button type="button" class="underline" onclick={() => sdk.resources.refresh()}
+						>Try again</button
+					>
+				</p>
+			{/if}
+			{#if error}
+				<div class="rounded-lg bg-(--rose) p-3 text-(--err) sm:col-span-2">
+					<p role="alert">{error}</p>
+					{#if guidance}<p>{guidance}</p>{/if}
+				</div>
+			{/if}
+			<div class="flex items-center justify-end gap-3 border-t border-(--line) pt-4 sm:col-span-2">
+				{#if busy && !observedHost}<p role="status">Cloning repository…</p>{/if}
+				<button
+					id="add-repository-button"
+					class="flex min-h-10 items-center gap-2 rounded-lg bg-(--primary) px-4 font-semibold text-white disabled:opacity-60"
+					disabled={busy || (origin.kind === 'ssh' && !repositoryKeys.length)}
+					>{#if retry}Retry clone{:else}<Plus size={17} />Add repository{/if}</button
+				>
+			</div>
 		</form>
 	</section>
 	{#if observedHost && pendingCreate}
 		<dialog
 			{@attach hostApprovalModal}
-			class="app-modal w-[min(100%-2rem,36rem)] rounded-xl border border-amber-400 bg-amber-50 p-5 text-left"
+			class="app-modal w-[min(100%-2rem,36rem)] rounded-xl border border-(--line) p-5 text-left"
 			aria-labelledby="host-approval-title"
 		>
 			<h2 id="host-approval-title" class="m-0 text-lg font-semibold text-[#243528]">
@@ -554,9 +586,11 @@
 					<dd class="font-mono break-all">{observedHost.fingerprint}</dd>
 				</div>
 			</dl>
-			{#if observedHost.warning}<p class="mt-2 text-sm">{observedHost.warning}</p>{/if}
+			{#if observedHost.warning}<p class="mt-3 rounded-lg bg-(--gold) p-3 text-sm text-(--warn)">
+					{observedHost.warning}
+				</p>{/if}
 			{#if approvalError}<p role="alert" class="mt-3 text-sm text-red-800">{approvalError}</p>{/if}
-			<div class="mt-4 flex gap-3">
+			<div class="mt-4 flex flex-wrap justify-end gap-3">
 				<button
 					class="min-h-10 rounded-lg bg-[#214c30] px-4 font-semibold text-white disabled:opacity-60"
 					onclick={approveObservedHost}
@@ -573,6 +607,27 @@
 </main>
 
 <style>
+	.creator {
+		background: var(--paper);
+		border: 1px solid var(--line);
+		border-radius: var(--card-radius);
+		box-shadow: var(--shadow);
+	}
+	.creator label {
+		display: grid;
+		min-width: 0;
+		gap: 6px;
+		font-weight: 700;
+	}
+	.creator :is(input, select) {
+		width: 100%;
+		min-width: 0;
+		font-weight: 400;
+	}
+	.creator a {
+		color: var(--accent);
+		text-decoration: underline;
+	}
 	.overview,
 	.cards {
 		display: grid;
@@ -599,6 +654,7 @@
 	}
 	.search,
 	.views,
+	.creator input,
 	select,
 	.cards li {
 		background: var(--paper);
@@ -607,6 +663,7 @@
 		box-shadow: var(--shadow);
 	}
 	.search,
+	.creator input,
 	select {
 		padding: 0 10px;
 		min-height: 40px;

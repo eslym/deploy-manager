@@ -207,6 +207,9 @@
 		<p role="status" class="notice">Loading deployments…</p>
 	{:else if !deployments.length}
 		<p class="notice">No deployments for this project yet.</p>
+		<a class="text-sm font-semibold text-(--accent) underline" href="#create-heading"
+			>Add a deployment</a
+		>
 	{:else}
 		<ul>
 			{#each deployments as item (item.id)}
@@ -254,7 +257,7 @@
 </section>
 
 <section aria-labelledby="create-heading">
-	<h2 id="create-heading">New deployment</h2>
+	<h2 id="create-heading" tabindex="-1">New deployment</h2>
 	{#if error}<p
 			role="alert"
 			class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
