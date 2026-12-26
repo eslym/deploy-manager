@@ -834,6 +834,9 @@ try {
   await giteaWebhook.getByRole("button", { name: "Rotate secret", exact: true }).waitFor();
   if ((await page.locator("body").innerText()).includes(rotatedGiteaSecret)) throw new Error("Gitea secret remained after dashboard reload");
   milestone("create branch deployment");
+  // A completion event may invalidate the initial read before its response arrives.
+  const emptyJobs = { status: 200, contentType: "application/json", body: JSON.stringify({ code: "job.listed", message: "Jobs loaded.", data: [] }) };
+  let showingEmptyHistory = true;
   let releaseJobHistory;
   const jobHistoryRequest = new Promise(resolveRequest => {
     page.route("**/api/deployments/*/jobs", async route => {
@@ -844,6 +847,7 @@ try {
         await release;
         return;
       }
+      if (showingEmptyHistory) return route.fulfill(emptyJobs);
       await route.continue();
     });
   });
@@ -897,11 +901,12 @@ try {
     if (await productionHistory.getByText("No deployment history yet.", { exact: true }).count()) throw new Error("pending deployment history was shown as empty");
   }
   finishJobHistory();
-  await delayedHistoryRoute.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ code: "job.listed", message: "Jobs loaded.", data: [] }) });
+  await delayedHistoryRoute.fulfill(emptyJobs);
   if (process.env.DEPLOYMENT_LIVE_ONLY !== "true") {
     await productionHistory.getByText("No deployment history yet.", { exact: true }).waitFor();
     if (await productionHistory.getByText("No deployment jobs recorded yet.", { exact: true }).count()) throw new Error("outdated deployment history empty message remained visible");
   }
+  showingEmptyHistory = false;
   let failHistoryRoute;
   const failedHistoryRequest = new Promise(resolveRequest => { failHistoryRoute = resolveRequest; });
   if (process.env.DEPLOYMENT_LIVE_ONLY !== "true") {
@@ -1003,8 +1008,11 @@ try {
   await waitFor(async () => await historyItems.count() > historyBeforeDeploy.length, "new deployment job in visible history");
   const latestJob = historyItems.first();
   await latestJob.getByText(/Succeeded|No changes/, { exact: false }).waitFor();
-  await latestJob.locator("summary").click();
+  if (await latestJob.getByText(/Already live at this commit|Published successfully/).count()) throw new Error("history rendered log contents before the request");
+  await latestJob.getByRole("button", { name: /View log/i }).press("Enter");
   await latestJob.getByText(/Already live at this commit|Published successfully/).waitFor();
+  await latestJob.getByRole("button", { name: "Hide log" }).press("Space");
+  await latestJob.getByRole("button", { name: "View log" }).waitFor();
   if (deploymentViewSockets.filter(socket => !socket.isClosed()).length !== 1) throw new Error("views opened more than one active live-update socket");
   if (process.env.DEPLOYMENT_LIVE_ONLY === "true") {
     console.log("combined-binary live deployment browser slice passed: shared socket, committed/terminal updates, and no healthy polling");
@@ -1092,11 +1100,23 @@ try {
     await history.getByRole("button", { name: "Search", exact: true }).click();
     if ((await searched).status() !== 200) throw new Error("rollback history search failed");
     milestone(`select rollback commit: ${title}`);
-    await history.getByRole("button", { name: `Roll back to ${commit.slice(0, 12)}`, exact: true }).click();
+    const chooseCommit = history.getByRole("button", { name: `Roll back to ${commit.slice(0, 12)}`, exact: true });
+    const desktop = page.viewportSize();
+    await page.getByRole("button", { name: "Switch to dark theme" }).click();
+    await page.setViewportSize({ width: 360, height: 740 });
+    await chooseCommit.press("Enter");
+    const review = page.getByRole("dialog", { name: /Roll back/ });
+    await review.getByText(commit, { exact: true }).waitFor();
+    await assertModalDialog(review);
+    if (await review.evaluate(node => node.scrollWidth > node.clientWidth || document.documentElement.scrollWidth > innerWidth)) throw new Error("rollback review overflowed on mobile");
     await history.getByRole("radio", { name: /Temporary rollback/ }).waitFor();
     // Cancellation must not publish; the next confirmation uses the full ID.
-    await history.getByRole("button", { name: "Cancel", exact: true }).click();
-    await history.getByRole("button", { name: `Roll back to ${commit.slice(0, 12)}`, exact: true }).click();
+    await page.keyboard.press("Escape");
+    await review.waitFor({ state: "detached" });
+    await waitFor(() => chooseCommit.evaluateAll(buttons => buttons.includes(document.activeElement)), "rollback focus restoration");
+    await chooseCommit.press("Enter");
+    await review.waitFor().catch(async error => { throw new Error(`${error}: ${await page.locator("main").innerText()}`); });
+    await page.setViewportSize(desktop);
     if (title === "main") {
       const rollbackURL = `**/api/deployments/${deploymentID}/rollback`;
       for (const [label, body] of [["malformed JSON", "{RAW_ROLLBACK_ERROR"], ["null response", "null"], ["missing job ID", "{}"], ["non-string job ID", '{"jobId":42}'], ["blank job ID", '{"jobId":"   "}']]) {
@@ -1133,6 +1153,7 @@ try {
     if (title === "feature search" && (await readFile(join(publishedPath, "asset.dat"), "utf8")) !== "fixture hydrated LFS asset\n") throw new Error("rollback did not recreate LFS content");
     const state = await page.evaluate(async id => (await (await fetch("/api/deployments")).json()).data.find(item => item.id === id), deploymentID);
     if (state.targetKind !== "branch" || state.targetName !== "feature/search" || state.liveCommit !== commit) throw new Error("temporary rollback changed the branch target");
+    await page.getByRole("button", { name: "Switch to light theme" }).click();
   }
   milestone("confirm permanent rollback behavior");
   await history.getByLabel("Search commits").fill("");
@@ -1313,7 +1334,7 @@ try {
     try { return (await readFile(join(tagPath, "index.html"), "utf8")) === "<!doctype html><title>feature search</title>\n"; } catch { return false; }
   }, "tag-target publication from the dashboard");
   const tagCard = page.getByRole("main");
-  if (await tagCard.getByRole("button", { name: /^(Pause|Resume)$/ }).count()) throw new Error("tag deployment showed branch-only automation controls");
+  if (await tagCard.getByRole("button", { name: /^(Pause|Resume|Rollback)$/ }).count()) throw new Error("tag deployment showed branch-only automation controls");
   const tagIdentity = (await stat(tagPath)).ino;
   const hardRedeployResponse = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${tagDeployment.id}/hard-redeploy`));
   await confirmPublication(page, tagPath, /(?=.*tag)(?=.*unchanged)/is, "Hard re-deploy");
@@ -1419,6 +1440,24 @@ try {
   await observedAttempt.getByText("Failed", { exact: true }).waitFor();
   await observedLive.getByText(mainCommit).waitFor();
   await observer.close();
+
+  milestone("failed permanent rollback preserves live files and pause after reload");
+  await page.getByRole("button", { name: "Rollback", exact: true }).click();
+  await history.getByRole("button", { name: `Roll back to ${mainCommit.slice(0, 12)}` }).click();
+  await history.getByRole("radio", { name: /Permanent rollback/ }).check();
+  const failureRequest = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/rollback`));
+  await history.getByRole("button", { name: "Confirm permanent rollback" }).click();
+  const failedRollbackId = (await (await failureRequest).json()).data.jobId;
+  await waitFor(async () => {
+    const jobs = await page.evaluate(async id => (await (await fetch(`/api/deployments/${id}/jobs`)).json()).data, deploymentID);
+    return jobs[0]?.id === failedRollbackId && jobs[0].status === "failed";
+  }, "rollback failure while upstream offline");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByText("Automatic deployment paused", { exact: true }).waitFor();
+  await liveRelease.getByText(mainCommit).waitFor();
+  await latestJob.getByText("Failed", { exact: true }).waitFor();
+  await latestJob.getByRole("button", { name: "View log" }).click();
+  await latestJob.locator("pre").getByText(/current live files were kept/i).waitFor();
 
   milestone("create SSH key, approve host, create SSH project");
   await page.getByRole("link", { name: "Repository keys", exact: true }).click();
@@ -1837,7 +1876,7 @@ try {
   await page.waitForTimeout(150);
   if (!failedDeployAction || !(await commitCard.getByRole("alert").count())) throw new Error("successful refs fetch hid an unrelated deploy error");
   await page.unroute(`**/api/deployments/${sshDeployment.body.id}/deploy`);
-  if (await commitCard.getByRole("button", { name: /^(Pause|Resume)$/ }).count()) throw new Error("commit deployment showed branch-only automation controls");
+  if (await commitCard.getByRole("button", { name: /^(Pause|Resume|Rollback)$/ }).count()) throw new Error("commit deployment showed branch-only automation controls");
   milestone("deployment and project deletion confirmation");
   await page.getByRole("button", { name: "Delete deployment", exact: true }).click();
   await page.getByRole("dialog").getByText(movedPath).waitFor();
