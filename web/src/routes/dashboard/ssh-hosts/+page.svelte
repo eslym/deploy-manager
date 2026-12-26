@@ -1,114 +1,328 @@
 <script lang="ts">
-	import { sdk } from '#lib/sdk/index.js';
+	import { BrowserSDKError, sdk } from '#lib/sdk/index.js';
+	import type { SSHHost } from '#lib/sdk/repository.js';
+	import { Server } from '@lucide/svelte';
 	import { onMount } from 'svelte';
-	let sshHosts = $state<import('#lib/sdk/repository.js').SSHHost[]>([]);
-	let hostError = $state('');
-	async function loadSshHosts() {
-		try {
-			sshHosts = (await sdk.sshHosts.list()).data;
-		} catch (cause) {
-			hostError = cause instanceof Error ? cause.message : 'Could not load SSH hosts.';
-		}
+
+	const identity = { kind: 'ssh_hosts' } as const;
+	const changed = 'SSH host details changed. Review the latest fingerprint again.';
+	let hosts = $state.raw<SSHHost[]>([]);
+	let loading = $state(true);
+	let error = $state('');
+	let notice = $state('');
+	let review = $state.raw<SSHHost>();
+	let verified = $state(false);
+	let saving = $state(false);
+	function showDialog(node: HTMLDialogElement) {
+		node.showModal();
+		return () => node.close();
 	}
-	async function approveHost(host: (typeof sshHosts)[number]) {
-		if (
-			!window.confirm(
-				`Only continue after independently verifying this SSH host key.\n\n${host.host}:${host.port}\n${host.fingerprint}\n\nApprove this host key?`
-			)
-		)
-			return;
-		hostError = '';
-		try {
-			await sdk.sshHosts.approve({
-				host: host.host,
-				port: host.port,
-				fingerprint: host.fingerprint,
-				confirm: true
-			});
-			await loadSshHosts();
-		} catch (cause) {
-			hostError = cause instanceof Error ? cause.message : 'Could not approve the host key.';
-		}
+
+	function address({ host, port }: SSHHost) {
+		return `${host.includes(':') ? `[${host}]` : host}:${port}`;
 	}
-	async function revokeHost(host: (typeof sshHosts)[number]) {
-		if (
-			!window.confirm(
-				`Revoke approval for ${host.host}:${host.port}?\n\nFuture SSH connections to this host will be blocked until its key is independently verified and approved again.`
-			)
-		)
-			return;
-		hostError = '';
-		try {
-			await sdk.sshHosts.revoke({
-				host: host.host,
-				port: host.port,
-				fingerprint: host.fingerprint,
-				confirm: true
-			});
-			await loadSshHosts();
-		} catch (cause) {
-			hostError = cause instanceof Error ? cause.message : 'Could not revoke the host key.';
-		}
+
+	function status(host: SSHHost) {
+		if (host.trusted) return 'Trusted';
+		if (/revoked/i.test(host.warning)) return 'Revoked';
+		if (/changed/i.test(host.warning)) return 'Changed';
+		return 'Unknown';
 	}
-	onMount(() => {
-		return sdk.resources.subscribe({
-			identity: { kind: 'ssh_hosts' },
+
+	function refresh() {
+		error = '';
+		loading = true;
+		sdk.resources.refresh(identity);
+	}
+
+	function dismiss() {
+		review = undefined;
+		verified = false;
+	}
+
+	onMount(() =>
+		sdk.resources.subscribe({
+			identity,
 			read: () => sdk.sshHosts.list().then((result) => result.data),
-			onValue: (hosts, cause) => {
+			onValue: (value, cause) => {
+				loading = false;
 				if (cause) {
-					hostError = cause instanceof Error ? cause.message : 'Could not load SSH hosts.';
+					error = cause instanceof Error ? cause.message : 'Could not load SSH hosts.';
+					if (review && !saving) dismiss();
 					return;
 				}
-				sshHosts = hosts ?? [];
-				hostError = '';
+				error = '';
+				hosts = value ?? [];
+				if (review && !saving) {
+					const previous = review;
+					const current = hosts.find((host) => address(host) === address(previous));
+					if (
+						!current ||
+						current.fingerprint !== previous.fingerprint ||
+						current.warning !== previous.warning ||
+						current.trusted !== previous.trusted
+					) {
+						dismiss();
+						notice = changed;
+					}
+				}
 			}
-		});
-	});
+		})
+	);
+
+	function openReview(host: SSHHost) {
+		notice = '';
+		review = host;
+		verified = false;
+	}
+
+	async function confirmReview() {
+		if (!review || saving || (!review.trusted && !verified)) return;
+		const { host, port, fingerprint, trusted } = review;
+		saving = true;
+		try {
+			const action = trusted ? sdk.sshHosts.revoke : sdk.sshHosts.approve;
+			await action({ host, port, fingerprint, confirm: true });
+			notice = trusted
+				? `Approval revoked for ${address(review)}. Connections are blocked until you approve the key again.`
+				: `Approved ${address(review)}. You can now retry the blocked Git operation.`;
+		} catch (cause) {
+			notice =
+				cause instanceof BrowserSDKError &&
+				cause.outcome.kind === 'server' &&
+				cause.outcome.status === 409
+					? changed
+					: cause instanceof Error
+						? cause.message
+						: 'Could not update SSH host trust.';
+		} finally {
+			saving = false;
+			dismiss();
+			refresh();
+		}
+	}
 </script>
 
 <svelte:head><title>SSH host keys · Deploy Manager</title></svelte:head>
-<main class="mx-auto w-[min(100%-2rem,64rem)] py-10">
-	<h1 class="m-0 text-3xl font-semibold tracking-[-0.03em] text-[#243528]">SSH host keys</h1>
-	<p class="mt-2 text-sm text-[#58645b]">
-		Review host warnings before reconnecting an SSH repository. Verify fingerprints through a
-		trusted, independent source before approval.
+
+<main>
+	<h1>SSH host keys</h1>
+	<p>
+		Host keys identify Git servers by hostname and port. Repository keys authenticate your projects.
 	</p>
-	<section class="mt-8 rounded-xl border border-[#e1e6df] bg-white p-5">
-		<h2 class="m-0 text-xl font-semibold text-[#243528]">Host warnings</h2>
-		{#if hostError}<p role="alert" class="mt-3 text-red-800">{hostError}</p>{/if}
-		{#if !hostError && sshHosts.filter((host) => host.warning).length === 0}
-			<p class="mt-2 text-sm text-[#58645b]">No SSH host warnings.</p>
-		{:else}
-			{#each sshHosts.filter((host) => host.warning) as host (`${host.host}:${host.port}`)}
-				<div class="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-4">
-					<p class="font-semibold">{host.host}:{host.port}</p>
-					<p class="mt-1 text-sm">{host.warning}</p>
-					<p class="mt-1 font-mono text-xs break-all">{host.fingerprint}</p>
-					<p class="mt-2 text-sm">Verify this fingerprint independently before approving it.</p>
-					<button
-						class="mt-3 rounded-lg border border-[#aeb9ae] px-3 py-2 text-sm"
-						onclick={() => approveHost(host)}>Approve verified host key</button
-					>
-				</div>
-			{/each}
-		{/if}
-	</section>
-	<section class="mt-6 rounded-xl border border-[#e1e6df] bg-white p-5">
-		<h2 class="m-0 text-xl font-semibold text-[#243528]">Approved SSH hosts</h2>
-		{#if sshHosts.filter((host) => host.trusted).length === 0}
-			<p class="mt-2 text-sm text-[#58645b]">No approved SSH hosts.</p>
-		{:else}
-			{#each sshHosts.filter((host) => host.trusted) as host (`${host.host}:${host.port}:${host.fingerprint}`)}
-				<div class="mt-4 rounded-lg border border-[#e1e6df] p-4">
-					<p class="font-semibold">{host.host}:{host.port}</p>
-					<p class="mt-1 text-sm text-[#58645b]">Fingerprint</p>
-					<p class="font-mono text-xs break-all">{host.fingerprint}</p>
-					<button
-						class="mt-3 rounded-lg border border-red-300 px-3 py-2 text-sm text-red-800"
-						onclick={() => revokeHost(host)}>Revoke approval</button
-					>
-				</div>
-			{/each}
-		{/if}
-	</section>
+	{#if notice}<div role="status">{notice}</div>{/if}
+	{#if error}
+		<div role="alert">{error} <button onclick={refresh}>Try again</button></div>
+	{:else if loading}
+		<p role="status">Loading SSH hosts…</p>
+	{:else}
+		{#each [false, true] as trusted (trusted)}
+			<section>
+				<h2>{trusted ? 'Approved SSH hosts' : 'Host warnings'}</h2>
+				{#each hosts.filter((host) => host.trusted === trusted) as host (address(host))}
+					{@const state = status(host)}
+					<article>
+						<Server size={21} />
+						<div class="details">
+							<div class="title">
+								<strong>{address(host)}</strong>
+								<span data-status={state}>{state}</span>
+							</div>
+							<code>{host.fingerprint}</code>
+							{#if !trusted}
+								<p>
+									{state === 'Changed'
+										? 'The server presented a different key.'
+										: state === 'Revoked'
+											? 'Approval was revoked.'
+											: 'This key is not approved.'}
+									Connections are blocked. Verify this fingerprint independently before approving it.
+								</p>
+							{/if}
+						</div>
+						<button class={{ danger: trusted }} onclick={() => openReview(host)}>
+							{trusted ? 'Revoke approval' : 'Review fingerprint'}
+						</button>
+					</article>
+				{:else}
+					<p>{trusted ? 'No approved SSH hosts.' : 'No SSH host warnings.'}</p>
+				{/each}
+			</section>
+		{/each}
+	{/if}
 </main>
+
+{#if review}
+	<dialog
+		{@attach showDialog}
+		aria-labelledby="review-title"
+		oncancel={(event) => {
+			event.preventDefault();
+			if (!saving) dismiss();
+		}}
+	>
+		<h2 id="review-title">
+			{review.trusted ? 'Revoke SSH host approval?' : 'Approve SSH host key?'}
+		</h2>
+		<div class="key">
+			<strong>{address(review)}</strong>
+			<code>{review.fingerprint}</code>
+		</div>
+		{#if review.trusted}
+			<p>Future SSH connections to this host will be blocked until you approve its key again.</p>
+		{:else}
+			<p>
+				Compare the complete fingerprint with one from your Git provider or server administrator.
+				After approval, retry the blocked operation manually.
+			</p>
+			<label>
+				<input type="checkbox" bind:checked={verified} disabled={saving} />
+				I independently verified this fingerprint for this host and port.
+			</label>
+		{/if}
+		<footer>
+			<button disabled={saving} onclick={dismiss}>Cancel</button>
+			<button
+				class={{ danger: review.trusted, primary: !review.trusted }}
+				disabled={saving || (!review.trusted && !verified)}
+				onclick={confirmReview}
+			>
+				{saving ? 'Saving…' : review.trusted ? 'Revoke approval' : 'Approve verified host key'}
+			</button>
+		</footer>
+	</dialog>
+{/if}
+
+<style>
+	main {
+		width: min(calc(100% - 2rem), var(--content-width));
+		margin: auto;
+		padding: 36px 0;
+	}
+	p,
+	code {
+		display: block;
+		margin-top: 6px;
+		color: var(--muted);
+	}
+	p,
+	label {
+		font-size: 14px;
+	}
+	section,
+	dialog {
+		background: var(--paper);
+		border: 1px solid var(--line);
+		border-radius: var(--card-radius);
+		box-shadow: var(--shadow);
+	}
+	section,
+	main > div {
+		margin-top: 24px;
+	}
+	section h2,
+	article,
+	section > p {
+		padding: 18px 22px;
+	}
+	section > p,
+	article {
+		border-top: 1px solid var(--line);
+		margin: 0;
+	}
+	article,
+	.title,
+	footer,
+	label {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		flex-wrap: wrap;
+	}
+	.details {
+		flex: 1 1 420px;
+		min-width: 0;
+	}
+	span {
+		font-size: 12px;
+		font-weight: 600;
+		border-radius: 99px;
+		padding: 3px 9px;
+		background: var(--gold);
+		color: var(--warn);
+	}
+	[data-status='Trusted'] {
+		background: var(--soft);
+		color: var(--ok);
+	}
+	[data-status='Changed'],
+	[data-status='Revoked'],
+	[role='alert'] {
+		background: var(--rose);
+		color: var(--err);
+	}
+	button {
+		font-weight: 600;
+		border: 1px solid var(--line);
+		border-radius: var(--control-radius);
+		padding: 9px 14px;
+		background: var(--paper);
+	}
+	button:hover:enabled,
+	.key,
+	div[role='status'] {
+		background: var(--faint);
+	}
+	.danger {
+		color: var(--err);
+	}
+	button.primary {
+		background: var(--primary);
+		color: white;
+	}
+	button.primary:hover:enabled {
+		background: #105540;
+	}
+	button:disabled {
+		opacity: 0.55;
+	}
+	dialog {
+		margin: auto;
+		width: min(490px, calc(100% - 2rem));
+		padding: 24px;
+	}
+	dialog::backdrop {
+		background: #08161280;
+	}
+	.key,
+	main > div {
+		padding: 14px;
+		border-radius: var(--control-radius);
+	}
+	.key {
+		margin: 18px 0;
+	}
+	label {
+		margin-top: 16px;
+		align-items: start;
+		flex-wrap: nowrap;
+	}
+	input {
+		margin-top: 4px;
+		accent-color: var(--primary);
+	}
+	footer {
+		justify-content: end;
+		margin-top: 24px;
+	}
+	@media (max-width: 720px) {
+		article {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr);
+			justify-items: start;
+		}
+		article :global(svg) {
+			display: none;
+		}
+	}
+</style>
