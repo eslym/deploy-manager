@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { showDialog } from '#lib/modal.js';
 	import { BrowserSDKError, sdk } from '#lib/sdk/index.js';
 	import type { Deployment, DeploymentJob as Job } from '#lib/sdk/deployments.js';
 	import {
@@ -65,10 +66,6 @@
 		confirmation = null;
 		await tick();
 		if (button.isConnected && !confirmation) button.focus();
-	}
-	function modal(dialog: HTMLDialogElement) {
-		dialog.showModal();
-		return () => dialog.close();
 	}
 	function confirmAction(id: string) {
 		if (busy || blocked || item?.id !== id || deploymentId !== id) return;
@@ -890,7 +887,7 @@
 			>
 		</section>
 		{#if confirmation}
-			<dialog {@attach modal} oncancel={cancelAction} aria-labelledby="confirm-title">
+			<dialog {@attach showDialog} oncancel={cancelAction} aria-labelledby="confirm-title">
 				<h2 id="confirm-title">{confirmation}</h2>
 				<p>{project.name} · <strong>{item.name}</strong></p>
 				<code>{item.publicationPath}</code>

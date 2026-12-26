@@ -241,6 +241,10 @@ func (p *projectManager) refreshBackupPath(id string) string {
 }
 
 func validProjectID(id string) bool {
+	return validID(id)
+}
+
+func validID(id string) bool {
 	if len(id) != 32 {
 		return false
 	}

@@ -6,6 +6,7 @@ import { request as httpsRequest } from "node:https";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { chromium } from "playwright";
+import { assertFitsViewport } from "./viewport.mjs";
 
 const root = new URL("../../", import.meta.url).pathname;
 const dir = await mkdtemp(join(tmpdir(), "deploy-manager-project-browser-"));
@@ -137,16 +138,40 @@ async function assertActivity(page, projectId, deploymentId, job) {
   for (const [width, theme] of [[1280, "dark"], [360, "light"]]) {
     await button(`Switch to ${theme} theme`).click();
     await page.setViewportSize({ width, height: 900 });
-    if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error(`activity overflow at ${width}px`);
+    await assertFitsViewport(page, "Activity");
   }
   await page.setViewportSize({ width: 1280, height: 900 });
-  await button("Hide log").press("Enter");
-  await result.selectOption("noop");
-  await page.getByText("No matching jobs.").waitFor();
+  // Simulate a burst of newer jobs on the next real live invalidation.
+  const cursor = "1:" + "a".repeat(32);
+  let attempts = 0;
+  await page.route(feed, async route => {
+    const after = new URL(route.request().url()).searchParams.get("cursor");
+    if (after && after !== cursor) throw new Error("Unexpected activity cursor");
+    if (after && !attempts++) return route.fulfill({ status: 500 });
+    const response = await route.fetch({ url: route.request().url().split("&cursor=")[0] });
+    const body = await response.json();
+    if (!after) {
+      body.data.jobs = Array.from({ length: 25 }, (_, i) => ({
+        ...body.data.jobs[0], id: String(i).padStart(32, "0"), deploymentName: `Newer site ${i}`
+      }));
+      body.data.nextCursor = cursor;
+    }
+    await route.fulfill({ response, json: body });
+  });
   const accepted = await page.evaluate(async id => (await fetch(`/api/deployments/${id}/deploy`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
   })).status, deploymentId);
   if (accepted !== 202) throw new Error(`activity deployment rejected (${accepted})`);
+  await button("Load more").waitFor();
+  await page.getByRole("main").locator("pre").waitFor();
+  if (await page.getByRole("main").locator("pre").textContent() !== job.log) throw new Error("Live refresh lost the selected log");
+  await button("Hide log").press("Enter");
+  await button("Load more").click();
+  await button("Retry").click();
+  await site.waitFor();
+  if (attempts !== 2 || await list.getByRole("listitem").count() !== 26) throw new Error("Retry did not append the failed page");
+  await page.unroute(feed);
+  await result.selectOption("noop");
   await site.waitFor();
   if (await project.inputValue() !== projectId || await result.inputValue() !== "noop") throw new Error("live activity lost filters");
   await site.press("Enter");
@@ -237,7 +262,7 @@ async function clearFromStorage(page, id, siblingId) {
   await page.setViewportSize({ width: 360, height: 740 });
   await trigger.press("Enter");
   await dialog.getByText(/Unreachable commits and LFS payloads/).waitFor();
-  if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth || document.querySelector("dialog").scrollWidth > document.querySelector("dialog").clientWidth)) throw new Error("Storage overflows on mobile");
+  await assertFitsViewport(page, "Storage", page.getByRole("dialog"));
   await dialog.getByRole("button", { name: "Cancel" }).press("Enter");
   await dialog.waitFor({ state: "hidden" });
   if (!await trigger.evaluate(node => node === document.activeElement)) throw new Error("storage cancellation lost focus");
@@ -513,7 +538,7 @@ try {
   for (const [width, theme] of [[360, "dark"], [1280, "light"]]) {
     await page.getByRole("button", { name: `Switch to ${theme} theme` }).press("Enter");
     await page.setViewportSize({ width, height: 900 });
-    if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error(`creation form overflows at ${width}px`);
+    await assertFitsViewport(page, "Creation form");
   }
   milestone("approve SSH host while adding a repository");
   await page.route("**/api/repository-keys", route => route.fulfill({
@@ -919,6 +944,15 @@ try {
   });
   await hookButton("Copy URL").press("Enter");
   if (await page.evaluate(() => window.lastCopy) !== `https://${appListen}/webhooks/gitea/${id}`) throw new Error("Wrong webhook URL copied");
+  let setupWarning = "";
+  page.once("dialog", dialog => {
+    setupWarning = dialog.message();
+    return dialog.dismiss();
+  });
+  await hookButton("Set up webhook").press("Enter");
+  if (!["Fixture site", "Gitea", "another tab", "invalidates"].every(text => setupWarning.includes(text))) throw new Error("Incomplete setup warning");
+  await giteaWebhook.getByText("Not configured", { exact: true }).waitFor();
+  page.once("dialog", dialog => dialog.accept());
   await hookButton("Set up webhook").press("Enter");
   async function copyMaskedSecret() {
     await hookButton("Reveal secret").waitFor();
@@ -937,7 +971,7 @@ try {
   await page.setViewportSize({ width: 360, height: 780 });
   await hookButton("Reveal secret").press("Enter");
   if (!(await giteaWebhook.innerText()).includes(firstGiteaSecret)) throw new Error("Manual secret copy unavailable");
-  if (await giteaWebhook.evaluate(el => el.scrollWidth > el.clientWidth || el.getBoundingClientRect().right > innerWidth)) throw new Error("Webhook settings overflow on mobile");
+  await assertFitsViewport(page, "Webhook settings", giteaWebhook);
   await hookButton("Hide secret").press("Enter");
   if ((await page.content()).includes(firstGiteaSecret)) throw new Error("Hidden secret left in document");
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -986,6 +1020,7 @@ try {
     throw new Error("webhook rotation secret was exposed in the second tab");
   }
   const secondGithub = secondTab.getByRole("region", { name: "GitHub webhook", exact: true });
+  secondTab.once("dialog", dialog => dialog.accept());
   await secondGithub.getByRole("button", { name: "Set up webhook" }).click();
   await secondGithub.getByRole("button", { name: "Reveal secret" }).waitFor();
   await githubWebhook.getByRole("button", { name: "Rotate secret" }).waitFor();
@@ -1279,7 +1314,7 @@ try {
     const review = page.getByRole("dialog", { name: /Roll back/ });
     await review.getByText(commit, { exact: true }).waitFor();
     if (!await review.evaluate(node => node.matches(":modal") && node.contains(document.activeElement))) throw new Error("rollback review did not receive modal focus");
-    if (await review.evaluate(node => node.scrollWidth > node.clientWidth || document.documentElement.scrollWidth > innerWidth)) throw new Error("rollback review overflowed on mobile");
+    await assertFitsViewport(page, "Rollback review", review);
     await history.getByRole("radio", { name: /Temporary rollback/ }).waitFor();
     // Cancellation must not publish; the next confirmation uses the full ID.
     await page.keyboard.press("Escape");
@@ -1384,6 +1419,14 @@ try {
   await waitForNoopHistory(page, deploymentID, productionCard);
   await latestAttempt.getByText("No changes", { exact: true }).waitFor();
   if ((await stat(publishedPath)).ino !== beforeUnchanged) throw new Error("ordinary Deploy recreated unchanged files");
+  const unchangedOverview = await page.context().newPage();
+  await unchangedOverview.goto(`https://${appListen}/dashboard/projects`);
+  for (const name of ["Grid view", "List view"]) {
+    await unchangedOverview.getByRole("button", { name }).click();
+    await unchangedOverview.getByText("Latest: No change", { exact: true }).first().waitFor();
+    await unchangedOverview.getByText(mainCommit.slice(0, 7), { exact: true }).first().waitFor();
+  }
+  await unchangedOverview.close();
 
   await productionCard.getByText("Automatic deployment enabled", { exact: true }).waitFor();
   milestone("pause failure: intercept request");
@@ -1422,7 +1465,7 @@ try {
   const publicationReview = page.getByRole("dialog");
   await publicationReview.waitFor();
   await assertModalDialog(publicationReview);
-  if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth || document.querySelector("dialog[open]").scrollWidth > innerWidth)) throw new Error("deployment review overflowed a narrow viewport");
+  await assertFitsViewport(page, "Deployment review", page.getByRole("dialog"));
   await page.keyboard.press("Escape");
   await publicationReview.waitFor({ state: "hidden" });
   if (!(await publishButton.evaluate(node => node === document.activeElement))) throw new Error("cancelled publication did not restore focus");
@@ -1540,7 +1583,7 @@ try {
   await overview.getByText("No matching projects").waitFor();
   await overview.getByRole("button", { name: "Clear filters" }).click();
   await destination.waitFor();
-  if (await overview.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error("Projects overflowed on mobile");
+  await assertFitsViewport(overview, "Projects");
   await overview.getByRole("button", { name: "Switch to light theme" }).click();
   await overview.getByRole("link", { name: "Tag release", exact: true }).press("Enter");
   await overview.waitForURL(`**/dashboard/projects/${id}/deployments/${tagDeployment.id}`);
@@ -1754,7 +1797,7 @@ try {
   const confirmKey = trustDialog.getByRole("button", { name: "Approve verified host key" });
   await assertModalDialog(trustDialog);
   await trustDialog.getByText(fingerprint, { exact: true }).waitFor();
-  if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth || document.querySelector("dialog[open]").scrollWidth > innerWidth)) throw new Error("host review overflowed narrow viewport");
+  await assertFitsViewport(page, "Host review", page.getByRole("dialog"));
   if (await confirmKey.isEnabled()) throw new Error("approval enabled without independent verification");
   await page.keyboard.press("Escape");
   await hostTrust.getByText(/SHA256:/).waitFor();
@@ -2061,8 +2104,10 @@ try {
   if (listedLegacyDeployment?.publicationPath !== sshPublishedPath) throw new Error(`legacy deployment list path changed: ${JSON.stringify(listedLegacyDeployment)}`);
   milestone("deployment refs error recovers without hiding other errors");
   let failedDeploymentRefs = false;
+  let refsUnavailable = true;
   await page.route(`**/api/projects/${sshProject.id}/refs`, async route => {
-    if (!failedDeploymentRefs && route.request().frame().url().includes(`/deployments/${sshDeployment.body.id}`)) {
+    // Keep the fault active through any concurrent live invalidations.
+    if (refsUnavailable && route.request().frame().url().includes(`/deployments/${sshDeployment.body.id}`)) {
       failedDeploymentRefs = true;
       await route.fulfill({ status: 500, contentType: "text/plain", body: "SENSITIVE_REFS_FAILURE" });
     } else {
@@ -2074,6 +2119,7 @@ try {
   const commitCard = page.getByRole("main");
   await commitCard.waitFor();
   await commitCard.getByRole("alert").filter({ hasText: "The request could not be completed. Try again." }).waitFor();
+  refsUnavailable = false;
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await commitCard.getByRole("alert").waitFor({ state: "detached", timeout: 10000 });
   if (!failedDeploymentRefs || (await commitCard.innerText()).includes("SENSITIVE_REFS_FAILURE")) throw new Error("deployment refs failure did not recover safely");

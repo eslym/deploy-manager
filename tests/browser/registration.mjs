@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { copyFile, mkdtemp, rm, chmod, readFile } from "node:fs/promises";
 import { chromium } from "playwright";
+import { assertFitsViewport } from "./viewport.mjs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { request as httpsRequest } from "node:https";
@@ -527,7 +528,7 @@ try {
   await authPage.waitForURL("**/dashboard/keys");
   await authPage.reload();
   await authPage.getByRole("heading", { name: "Repository keys" }).waitFor();
-  if (await authPage.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error("narrow dashboard overflow");
+  await assertFitsViewport(authPage, "Dashboard");
   await button("Account").press("Enter");
   await button("Sign out").press("Escape");
   if (!await button("Account").evaluate(el => el.matches(":focus"))) throw new Error("account did not return focus");
@@ -552,7 +553,7 @@ try {
   await button("Copy public key").press("Enter");
   await authPage.getByRole("status").filter({ hasText: "Copy the selected public key manually." }).waitFor();
   if (await authPage.evaluate(() => getSelection().toString()) !== publicText) throw new Error("manual copy selection incomplete");
-  if (await authPage.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error("narrow key list overflow");
+  await assertFitsViewport(authPage, "Key list");
   await authPage.evaluate(() => { delete navigator.clipboard; });
   await button("Switch to light theme").click();
   await authPage.setViewportSize({ width: 1280, height: 900 });

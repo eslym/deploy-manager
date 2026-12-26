@@ -9,10 +9,22 @@ import (
 	"time"
 )
 
+type jobStatus string
+
+const (
+	jobQueued     jobStatus = "queued"
+	jobRunning    jobStatus = "running"
+	jobFailed     jobStatus = "failed"
+	jobSucceeded  jobStatus = "succeeded"
+	jobNoop       jobStatus = "noop"
+	jobSuperseded jobStatus = "superseded"
+)
+
 type activityFilter struct {
-	project, result, beforeID string
-	beforeTime                int64
-	limit                     int
+	project, beforeID string
+	result            jobStatus
+	beforeTime        int64
+	limit             int
 }
 
 func parseActivityFilter(raw string) (activityFilter, bool) {
@@ -33,9 +45,9 @@ func parseActivityFilter(raw string) (activityFilter, bool) {
 			}
 			f.project = strings.ToLower(value)
 		case "result":
-			switch value {
-			case "queued", "running", "failed", "succeeded", "noop", "superseded":
-				f.result = value
+			switch status := jobStatus(value); status {
+			case jobQueued, jobRunning, jobFailed, jobSucceeded, jobNoop, jobSuperseded:
+				f.result = status
 			default:
 				return f, false
 			}
@@ -47,7 +59,7 @@ func parseActivityFilter(raw string) (activityFilter, bool) {
 		case "cursor":
 			ts, id, ok := strings.Cut(value, ":")
 			f.beforeTime, err = strconv.ParseInt(ts, 10, 64)
-			if !ok || err != nil || f.beforeTime < 0 || strconv.FormatInt(f.beforeTime, 10) != ts || !validProjectID(id) || strings.ToLower(id) != id {
+			if !ok || err != nil || f.beforeTime < 0 || strconv.FormatInt(f.beforeTime, 10) != ts || !validID(id) || strings.ToLower(id) != id {
 				return f, false
 			}
 			f.beforeID = id
@@ -65,7 +77,7 @@ type activityJob struct {
 	DeploymentID   string    `json:"deploymentId"`
 	DeploymentName string    `json:"deploymentName"`
 	Commit         string    `json:"commit"`
-	Status         string    `json:"status"`
+	Status         jobStatus `json:"status"`
 	Force          bool      `json:"force"`
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
@@ -125,7 +137,7 @@ func (a *App) activityLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !validProjectID(id) || r.URL.RawQuery != "" {
+	if !validID(id) || r.URL.RawQuery != "" {
 		writeOutcomeError(w, http.StatusBadRequest, "request.invalid", "Invalid job request.")
 		return
 	}

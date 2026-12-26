@@ -17,6 +17,18 @@ export type DeploymentOutcomeCode =
 	| 'deployment.already_resumed'
 	| 'job.listed';
 
+export const jobResults = {
+	succeeded: 'Succeeded',
+	failed: 'Failed',
+	noop: 'No change',
+	superseded: 'Superseded',
+	running: 'Running',
+	queued: 'Queued'
+};
+export type JobStatus = keyof typeof jobResults;
+export const isJobStatus = (value: unknown): value is JobStatus =>
+	typeof value === 'string' && Object.hasOwn(jobResults, value);
+
 export interface Deployment {
 	id: string;
 	projectId: string;
@@ -26,6 +38,7 @@ export interface Deployment {
 	targetName?: string;
 	automationPaused: boolean;
 	liveCommit?: string;
+	latestJobStatus?: JobStatus;
 	status: string;
 	error?: string;
 	publicationPath: string;
@@ -44,7 +57,8 @@ export interface DeploymentJob {
 	updatedAt: string;
 }
 
-export type ActivityJob = Omit<DeploymentJob, 'log'> & {
+export type ActivityJob = Omit<DeploymentJob, 'log' | 'status'> & {
+	status: JobStatus;
 	projectId: string;
 	projectName: string;
 	deploymentName: string;
@@ -94,6 +108,7 @@ const deployment = (value: unknown): value is Deployment =>
 	text(value.updatedAt) &&
 	(value.targetName === undefined || text(value.targetName)) &&
 	(value.liveCommit === undefined || text(value.liveCommit)) &&
+	(value.latestJobStatus === undefined || isJobStatus(value.latestJobStatus)) &&
 	(value.error === undefined || text(value.error));
 const jobSummary = (value: unknown): value is Omit<DeploymentJob, 'log'> =>
 	object(value) &&
@@ -116,6 +131,7 @@ const activityPage = (value: unknown): value is ActivityPage =>
 			text(entry.projectId) &&
 			text(entry.projectName) &&
 			text(entry.deploymentName) &&
+			isJobStatus(entry.status) &&
 			jobSummary(entry)
 	) &&
 	(value.nextCursor === undefined || text(value.nextCursor));
@@ -135,7 +151,10 @@ const queuedData = (value: unknown): value is { jobId: string; status: 'queued' 
 
 export function createActivitySDK(send: Send) {
 	return {
-		list(filters: { project: string; result: string; cursor?: string }, signal?: AbortSignal) {
+		list(
+			filters: { project: string; result: JobStatus | ''; cursor?: string },
+			signal?: AbortSignal
+		) {
 			const query = new URLSearchParams({ limit: '25' });
 			if (filters.project) query.set('project', filters.project);
 			if (filters.result) query.set('result', filters.result);

@@ -169,7 +169,7 @@ described in the route sections below. `null` is JSON null, not an omitted field
 | POST `/api/projects/{id}/lfs` | 200 | `lfs.settings_saved` | LFS settings saved. | `null` |
 | GET `/api/projects/{id}/<provider>-webhook` | 200 | `webhook.settings_loaded` | Webhook settings loaded. | Existing configured and URL fields |
 | POST `/api/projects/{id}/<provider>-webhook` | 201 | `webhook.secret_rotated` | Webhook secret rotated. | Existing URL and secret; only here |
-| GET `/api/deployments` | 200 | `deployment.listed` | Deployments loaded. | Deployment array |
+| GET `/api/deployments` | 200 | `deployment.listed` | Deployments loaded. | Deployment array with optional `latestJobStatus` from the newest retained job (Activity ordering: `created_at DESC, id DESC`; `queued`, `running`, `failed`, `succeeded`, `noop`, `superseded`). Omitted without retained jobs; independent of deployment status and live commit. |
 | GET `/api/deployments/root` | 200 | `deployment.root_loaded` | Publication root loaded. | Existing `publicationRoot` |
 | POST `/api/deployments` | 201 | `deployment.created` | Deployment created. Publication queued. | Existing id, jobId, status, publicationPath |
 | POST `/api/deployments/{id}/deploy` | 202 | `deployment.queued` | Deployment queued. | Existing queued response |

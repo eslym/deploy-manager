@@ -59,6 +59,7 @@ type deployment struct {
 	automatic        bool
 	automationEpoch  int64
 	LiveCommit       string    `json:"liveCommit,omitempty"`
+	LatestJobStatus  jobStatus `json:"latestJobStatus,omitempty"`
 	LiveDev          uint64    `json:"-"`
 	LiveIno          uint64    `json:"-"`
 	Status           string    `json:"status"`
@@ -1546,7 +1547,19 @@ func (a *App) listDeployments(w http.ResponseWriter, r *http.Request) {
 		writeOutcomeError(w, http.StatusServiceUnavailable, "publication.recovery_required", "Publication recovery is required.")
 		return
 	}
-	rows, err := a.db.Query(`SELECT d.id,d.project_id,d.name,d.commit_id,d.target_kind,d.target_name,d.live_commit,d.status,COALESCE(NULLIF(d.error,''),(SELECT last_error FROM publication_cleanup c WHERE c.deployment_id=d.id ORDER BY c.not_before LIMIT 1),(SELECT last_error FROM deployment_deletions x WHERE x.deployment_id=d.id),''),d.created_at,d.updated_at,d.automation_paused,d.publication_name FROM deployments d ORDER BY d.created_at,d.id`)
+	rows, err := a.db.QueryContext(r.Context(), `
+		WITH ranked AS (
+			SELECT deployment_id,status,row_number() OVER (
+				PARTITION BY deployment_id ORDER BY created_at DESC,id DESC
+			) AS position FROM deployment_jobs
+		)
+		SELECT d.id,d.project_id,d.name,d.commit_id,d.target_kind,d.target_name,d.live_commit,d.status,
+			COALESCE(NULLIF(d.error,''),
+				(SELECT last_error FROM publication_cleanup c WHERE c.deployment_id=d.id ORDER BY c.not_before LIMIT 1),
+				(SELECT last_error FROM deployment_deletions x WHERE x.deployment_id=d.id),''),
+			d.created_at,d.updated_at,d.automation_paused,d.publication_name,COALESCE(j.status,'')
+		FROM deployments d LEFT JOIN ranked j ON j.deployment_id=d.id AND j.position=1
+		ORDER BY d.created_at,d.id`)
 	if err != nil {
 		writeOutcomeError(w, http.StatusInternalServerError, "service.internal_error", "Operation could not be completed.")
 		return
@@ -1557,7 +1570,7 @@ func (a *App) listDeployments(w http.ResponseWriter, r *http.Request) {
 		var d deployment
 		var publicationName string
 		var c, u int64
-		if err = rows.Scan(&d.ID, &d.ProjectID, &d.Name, &d.Commit, &d.TargetKind, &d.TargetName, &d.LiveCommit, &d.Status, &d.Error, &c, &u, &d.AutomationPaused, &publicationName); err != nil || !validStoredPublicationName(publicationName, d.ID) {
+		if err = rows.Scan(&d.ID, &d.ProjectID, &d.Name, &d.Commit, &d.TargetKind, &d.TargetName, &d.LiveCommit, &d.Status, &d.Error, &c, &u, &d.AutomationPaused, &publicationName, &d.LatestJobStatus); err != nil || !validStoredPublicationName(publicationName, d.ID) {
 			writeOutcomeError(w, http.StatusInternalServerError, "service.internal_error", "Operation could not be completed.")
 			return
 		}

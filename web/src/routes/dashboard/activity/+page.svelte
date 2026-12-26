@@ -2,27 +2,28 @@
 	import { onMount } from 'svelte';
 	import { FileText } from '@lucide/svelte';
 	import { sdk, serverErrorCode } from '#lib/sdk/index.js';
-	import type { ActivityJob } from '#lib/sdk/deployments.js';
+	import {
+		isJobStatus,
+		jobResults as results,
+		type ActivityJob,
+		type JobStatus
+	} from '#lib/sdk/deployments.js';
 	import type { Project } from '#lib/sdk/projects.js';
 
-	const results: Record<string, string> = {
-		succeeded: 'Succeeded',
-		failed: 'Failed',
-		noop: 'No change',
-		superseded: 'Superseded',
-		running: 'Running',
-		queued: 'Queued'
-	};
 	const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
 	let projects = $state.raw<Project[]>([]);
 	let projectError = $state(false);
 	let project = $state('');
-	let result = $state('');
+	let result = $state<JobStatus | ''>('');
 	let jobs = $state.raw<ActivityJob[]>([]);
 	let cursor = $state<string>();
 	let loading = $state(false);
 	let failure = $state('');
-	let selected = $state('');
+	let retryMore = $state(false);
+	let selected = $state.raw<ActivityJob>();
+	let visible = $derived(
+		selected && !jobs.some((job) => job.id === selected?.id) ? [...jobs, selected] : jobs
+	);
 	let log = $state<string>();
 	let logError = $state('');
 	let detail: AbortController | undefined;
@@ -31,21 +32,24 @@
 
 	function closeLog() {
 		detail?.abort();
-		selected = '';
+		selected = undefined;
 		log = undefined;
 		logError = '';
 	}
 
-	async function inspect(id: string) {
-		closeLog();
-		selected = id;
+	async function inspect(job: ActivityJob) {
+		if (selected?.id !== job.id) closeLog();
+		else detail?.abort();
+		selected = job;
+		logError = '';
 		detail = new AbortController();
 		const { signal } = detail;
 		try {
-			const response = await sdk.activity.log(id, signal);
+			const response = await sdk.activity.log(job.id, signal);
 			if (!signal.aborted) log = response.data.log;
 		} catch (error) {
 			if (!signal.aborted) {
+				log = undefined;
 				logError =
 					serverErrorCode(error) === 'job.not_found'
 						? 'This job is no longer available.'
@@ -76,19 +80,27 @@
 				if (!next) break;
 			}
 			if (selected) {
-				const current = rows.find((job) => job.id === selected);
-				const previous = jobs.find((job) => job.id === selected);
-				if (!current) closeLog();
-				else if (current.updatedAt !== previous?.updatedAt || current.status !== previous.status) {
-					void inspect(selected);
+				const current = rows.find((job) => job.id === selected?.id);
+				// Only the detail endpoint can distinguish displacement from expiry.
+				if (
+					!current ||
+					current.updatedAt !== selected.updatedAt ||
+					current.status !== selected.status
+				) {
+					void inspect(current ?? selected);
 				}
 			}
 			jobs = rows;
 			cursor = next;
-			failure = '';
+			if (more || !retryMore || !next) {
+				failure = '';
+				retryMore = false;
+			}
 		} catch {
-			if (!signal.aborted)
+			if (!signal.aborted) {
+				retryMore = more;
 				failure = more ? 'Could not load more jobs.' : 'Could not load activity.';
+			}
 		} finally {
 			if (!signal.aborted) {
 				loading = false;
@@ -100,11 +112,12 @@
 		}
 	}
 
-	function filter(projectId: string, status: string) {
+	function filter(projectId: string, status: JobStatus | '') {
 		feed?.abort();
 		closeLog();
 		loading = dirty = false;
 		failure = '';
+		retryMore = false;
 		project = projectId;
 		result = status;
 		jobs = [];
@@ -160,7 +173,10 @@
 		<select
 			aria-label="Result"
 			value={result}
-			onchange={(e) => filter(project, e.currentTarget.value)}
+			onchange={(e) => {
+				const value = e.currentTarget.value;
+				if (value === '' || isJobStatus(value)) filter(project, value);
+			}}
 		>
 			<option value="">All results</option>
 			{#each Object.entries(results) as [status, label] (status)}
@@ -177,11 +193,13 @@
 		</p>
 	{/if}
 	{#if failure}
-		<p role="alert">{failure} <button onclick={() => load()}>Retry</button></p>
+		<p role="alert">
+			{failure} <button disabled={loading} onclick={() => load(retryMore)}>Retry</button>
+		</p>
 	{/if}
-	{#if jobs.length}
+	{#if visible.length}
 		<ol aria-label="Activity">
-			{#each jobs as job (job.id)}
+			{#each visible as job (job.id)}
 				<li>
 					<div class="row">
 						<div>
@@ -195,17 +213,17 @@
 						<code>{job.commit}</code>
 						<span data-result={job.status}>{results[job.status] ?? job.status}</span>
 						<button
-							aria-expanded={selected === job.id}
-							onclick={() => (selected === job.id ? closeLog() : inspect(job.id))}
+							aria-expanded={selected?.id === job.id}
+							onclick={() => (selected?.id === job.id ? closeLog() : inspect(job))}
 						>
-							<FileText size={16} aria-hidden="true" />{selected === job.id
+							<FileText size={16} aria-hidden="true" />{selected?.id === job.id
 								? 'Hide log'
 								: 'View log'}
 						</button>
 					</div>
-					{#if selected === job.id}
+					{#if selected?.id === job.id}
 						{#if logError}
-							<p role="alert">{logError} <button onclick={() => inspect(job.id)}>Retry</button></p>
+							<p role="alert">{logError} <button onclick={() => inspect(job)}>Retry</button></p>
 						{:else if log === undefined}
 							<p role="status">Loading log…</p>
 						{:else}

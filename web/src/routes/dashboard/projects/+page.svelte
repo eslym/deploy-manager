@@ -8,7 +8,7 @@
 	import { tick } from 'svelte';
 	import { modalAttachment } from '#lib/modal.js';
 	import { FolderGit2, LayoutGrid, List, Plus, Search } from '@lucide/svelte';
-	import type { Deployment } from '#lib/sdk/deployments.js';
+	import { jobResults, type Deployment } from '#lib/sdk/deployments.js';
 	type Project = {
 		id: string;
 		name: string;
@@ -87,7 +87,10 @@
 	}
 
 	function failed(item: Deployment) {
-		return ['failed', 'deletion_failed', 'recovery_required'].includes(item.status);
+		return (
+			item.latestJobStatus === 'failed' ||
+			['failed', 'deletion_failed', 'recovery_required'].includes(item.status)
+		);
 	}
 
 	function matchesStatus(item: Deployment) {
@@ -431,11 +434,16 @@
 														>Live <code title={item.liveCommit}>{item.liveCommit.slice(0, 7)}</code
 														></span
 													>{:else}<span>No live release</span>{/if}
-												<span class={{ failed: failed(item) }}
-													>Latest: {item.status === 'live'
-														? 'Published'
-														: item.status.replaceAll('_', ' ')}</span
+												<span class={{ failed: item.latestJobStatus === 'failed' }}
+													>Latest: {item.latestJobStatus
+														? jobResults[item.latestJobStatus]
+														: 'No retained job'}</span
 												>
+												{#if item.status !== 'live' && item.status !== item.latestJobStatus}
+													<span class={{ failed: failed(item) }}
+														>{item.status.replaceAll('_', ' ')}</span
+													>
+												{/if}
 												{#if item.targetKind === 'branch'}<span
 														class={{ paused: item.automationPaused }}
 														>{item.automationPaused ? 'Paused' : 'Automatic'}</span

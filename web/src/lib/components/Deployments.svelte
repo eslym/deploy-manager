@@ -9,7 +9,8 @@
 	import { PublicationStatusUnavailableError } from '#lib/publication-status.js';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
-	import { ChevronRight, GitBranch, GitCommitHorizontal, Tag } from '@lucide/svelte';
+	import { ChevronRight } from '@lucide/svelte';
+	import { targetIcons } from '#lib/target-icons.js';
 	import type { Deployment } from '#lib/sdk/deployments.js';
 	import LatestJob from './LatestJob.svelte';
 
@@ -17,7 +18,6 @@
 	import DeploymentTarget from './DeploymentTarget.svelte';
 	let { projectId, onCount }: { projectId: string; onCount: (count: number | null) => void } =
 		$props();
-	const icons = { branch: GitBranch, tag: Tag, commit: GitCommitHorizontal };
 	let listError = $state('');
 	let refs = $state.raw<Ref[]>([]);
 	let refsLoaded = false;
@@ -213,7 +213,7 @@
 	{:else}
 		<ul>
 			{#each deployments as item (item.id)}
-				{@const Icon = icons[item.targetKind]}
+				{@const Icon = targetIcons[item.targetKind]}
 				<li>
 					<div>
 						<h3>

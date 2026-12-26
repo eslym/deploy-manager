@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { refKey, targetInput, type Ref } from '#lib/deployment-target.js';
 	import type { Deployment } from '#lib/sdk/deployments.js';
-	import { GitBranch, Tag, GitCommitHorizontal } from '@lucide/svelte';
+	import { targetIcons } from '#lib/target-icons.js';
 
 	let {
 		refs,
@@ -16,7 +16,6 @@
 		commit: string;
 		item?: Deployment;
 	} = $props();
-	const icons = { branch: GitBranch, tag: Tag, commit: GitCommitHorizontal };
 	let search = $state('');
 	let matches = $derived(
 		refs.filter((ref) => ref.name.toLowerCase().includes(search.toLowerCase()))
@@ -80,7 +79,7 @@
 	<p class="invalid">This reference isn’t in the cache. Refresh or choose another target.</p>
 {/if}
 {#if target}
-	{@const Icon = icons[target.targetKind]}
+	{@const Icon = targetIcons[target.targetKind]}
 	<p class="summary">
 		<Icon size={16} aria-hidden="true" />
 		<span

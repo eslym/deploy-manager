@@ -56,7 +56,7 @@ describe('activity', () => {
 				response({ code: 'activity.loaded', message: 'Loaded.', data: { log: 'failed' } })
 			);
 		const api = createBrowserSDK({ fetch: send });
-		const filters = { project: 'a', result: 'failed' };
+		const filters = { project: 'a', result: 'failed' } as const;
 		const { data } = await api.activity.list(filters);
 		expect(data.jobs).toEqual([job]);
 		await expect(api.activity.list({ ...filters, cursor: data.nextCursor })).rejects.toThrow(

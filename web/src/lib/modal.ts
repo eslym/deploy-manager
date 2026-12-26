@@ -1,3 +1,8 @@
+export function showDialog(dialog: HTMLDialogElement) {
+	dialog.showModal();
+	return () => dialog.close();
+}
+
 export function modalAttachment(
 	onCancel: () => void,
 	isBusy: () => boolean,
@@ -12,12 +17,12 @@ export function modalAttachment(
 		};
 
 		dialog.addEventListener('cancel', handleCancel);
-		dialog.showModal();
+		const close = showDialog(dialog);
 		if (initialFocusSelector) dialog.querySelector<HTMLElement>(initialFocusSelector)?.focus();
 
 		return () => {
 			dialog.removeEventListener('cancel', handleCancel);
-			if (dialog.open) dialog.close();
+			if (dialog.open) close();
 		};
 	};
 }

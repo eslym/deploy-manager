@@ -51,9 +51,8 @@
 	async function rotate() {
 		if (!settings || busy || loading || failed) return;
 		if (
-			settings.configured &&
 			!window.confirm(
-				`Rotate the ${providerName} webhook secret for “${projectName}”? This immediately invalidates the previous secret. Update the webhook in ${providerName} to resume deliveries.`
+				`${settings.configured ? 'Rotate' : 'Create'} the ${providerName} webhook secret for “${projectName}”? This page may be out of date. Continuing immediately invalidates any existing secret, including one created in another tab. Update the webhook in ${providerName} to receive deliveries.`
 			)
 		)
 			return;

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { showDialog } from '#lib/modal.js';
 	import { BrowserSDKError, sdk } from '#lib/sdk/index.js';
 	import type { SSHHost } from '#lib/sdk/repository.js';
 	import { Server } from '@lucide/svelte';
@@ -13,10 +14,6 @@
 	let review = $state.raw<SSHHost>();
 	let verified = $state(false);
 	let saving = $state(false);
-	function showDialog(node: HTMLDialogElement) {
-		node.showModal();
-		return () => node.close();
-	}
 
 	function address({ host, port }: SSHHost) {
 		return `${host.includes(':') ? `[${host}]` : host}:${port}`;
