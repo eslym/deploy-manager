@@ -125,10 +125,10 @@ async function assertProjectLayout(page) {
   for (const width of [1440, 1049, 390]) {
     await page.setViewportSize({ width, height: 900 });
     const bounds = await page.evaluate(() => {
-      const detail = [...document.querySelectorAll("h2")].find(node => node.textContent === "Branches and tags")?.closest("section")?.getBoundingClientRect();
+      const detail = document.querySelector("main")?.getBoundingClientRect();
       const storage = document.getElementById("storage-heading")?.closest("section")?.getBoundingClientRect();
-      const actions = [...document.querySelectorAll("button")].find(node => node.textContent === "Delete project")?.getBoundingClientRect();
-      const lfs = [...document.querySelectorAll("h2")].find(node => node.textContent === "Git LFS destinations")?.closest("section")?.getBoundingClientRect();
+      const actions = [...document.querySelectorAll("button")].find(node => node.textContent.trim() === "Delete project")?.getBoundingClientRect();
+      const lfs = [...document.querySelectorAll("h2")].find(node => node.textContent.trim() === "Git LFS destinations")?.closest("section")?.getBoundingClientRect();
       return { detail: detail && { left: detail.left, right: detail.right }, storage: storage && { left: storage.left, right: storage.right }, actions: actions && { left: actions.left, right: actions.right }, lfs: lfs && { left: lfs.left, right: lfs.right }, hasProjectList: [...document.querySelectorAll("h2")].some(node => node.textContent === "Your projects"), scrollWidth: document.documentElement.scrollWidth, width: window.innerWidth };
     });
     if (!bounds.detail || !bounds.storage || !bounds.actions || !bounds.lfs) throw new Error(`missing project detail section at ${width}px: ${JSON.stringify(bounds)}`);
@@ -514,11 +514,14 @@ try {
   await page.unroute("**/api/projects/*/github-webhook");
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "Fixture site", exact: true }).waitFor();
+  await page.getByText("No deployments for this project yet.", { exact: true }).waitFor();
   await assertProjectLayout(page);
   const projectRefresh = page.waitForResponse(response => response.url().endsWith(`/api/projects/${id}/refresh`));
-  await page.getByRole("button", { name: "Refresh project branches and tags" }).click();
+  await page.getByRole("button", { name: "Refresh project branches and tags" }).press("Enter");
   if ((await projectRefresh).status() !== 200) throw new Error("project detail refresh failed");
-  await page.locator("span.font-medium").filter({ hasText: /^feature\/search$/ }).waitFor();
+  const cachedReferences = page.getByRole("region", { name: "Branches and tags", exact: true });
+  const featureRef = cachedReferences.getByText("feature/search", { exact: true });
+  await featureRef.waitFor();
   await page.getByText("v1.0", { exact: true }).waitFor();
 
   milestone("cache-clear failure and partial-success feedback");
@@ -613,6 +616,7 @@ try {
   if (process.env.PROJECT_OUTCOMES_ONLY === "true") {
     milestone("exercise project outcome operations against the combined binary");
     const cachedRefsBeforeFailure = await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/refs`)).json()).data, id);
+    const fetchTime = await page.locator("time[datetime]").first().getAttribute("datetime");
     if (await httpsRequestStatus("127.0.0.1", 18441, "/__fixture/fail", "POST") !== 204) throw new Error("could not make the Git server unavailable for the focused refresh failure");
     const failedRefreshResponse = page.waitForResponse(response => response.url().endsWith(`/api/projects/${id}/refresh`));
     await page.getByRole("button", { name: "Refresh project branches and tags" }).click();
@@ -621,6 +625,10 @@ try {
     if (failedRefresh.status() !== 502 || failedRefreshOutcome.code !== "operation.upstream_failed") throw new Error(`upstream refresh failure returned ${JSON.stringify(failedRefreshOutcome)}`);
     const refsAfterFailure = await page.evaluate(async projectID => (await (await fetch(`/api/projects/${projectID}/refs`)).json()).data, id);
     if (JSON.stringify(refsAfterFailure) !== JSON.stringify(cachedRefsBeforeFailure)) throw new Error("failed refresh changed cached refs");
+    await page.getByRole("alert").filter({ hasText: "Your current branches and tags are still shown" }).first().waitFor();
+    await featureRef.waitFor();
+    await cachedReferences.getByText("v1.0", { exact: true }).waitFor();
+    if (await page.locator("time[datetime]").first().getAttribute("datetime") !== fetchTime) throw new Error("failed refresh replaced the displayed last successful fetch");
     const cacheSection = page.getByRole("region", { name: "Repository storage" });
     await cacheSection.getByRole("button", { name: "Clear cache…" }).click();
     const cacheCleared = page.waitForResponse(response => response.url().endsWith(`/api/projects/${id}/cache/recreate`));
@@ -657,6 +665,7 @@ try {
     await page.getByRole("button", { name: "Confirm delete", exact: true }).click();
     if ((await acceptedCleanup).status() !== 503) throw new Error("verified cleanup-pending fixture did not run");
     await page.getByRole("alert").filter({ hasText: "Project deletion was accepted, but cache cleanup is still pending." }).waitFor();
+    if (await page.getByRole("button", { name: "Delete project", exact: true, disabled: false }).count()) throw new Error("accepted deletion was offered again while cleanup was pending");
     await page.unroute(projectDeleteURL);
     console.log("combined-binary project outcome browser slice passed: project create, cached refs, refresh, cache clearing, and verified cleanup acceptance");
   } else if (process.env.REPOSITORY_OUTCOMES_ONLY === "true") {
@@ -1113,6 +1122,12 @@ try {
   await waitForNoopHistory(page, deploymentID, productionCard);
   const stillPaused = await page.evaluate(async id => (await (await fetch("/api/deployments")).json()).data.find(item => item.id === id).automationPaused, deploymentID);
   if (!stillPaused) throw new Error("manual Deploy cleared automation pause");
+  await page.getByRole("link", { name: "Fixture site", exact: true }).click();
+  const productionLink = page.getByRole("link", { name: "Production site", exact: true });
+  const productionRow = page.getByRole("listitem").filter({ has: productionLink });
+  await productionRow.getByText(/paused/i).waitFor();
+  await productionLink.press("Enter");
+  await page.waitForURL(`**/dashboard/projects/${id}/deployments/${deploymentID}`);
   const resumedResponse = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/resume`));
   await productionCard.getByRole("button", { name: "Resume", exact: true }).click();
   const resumed = await resumedResponse;
@@ -1160,11 +1175,11 @@ try {
   const initialTimestamp = await page.evaluate(async id => (await (await fetch("/api/projects")).json()).data.find(project => project.id === id).lastFetched, id);
   const search = page.getByLabel("Search branches and tags");
   await search.fill("feature/search");
-  await page.locator("span.font-medium").filter({ hasText: /^feature\/search$/ }).waitFor();
+  await featureRef.waitFor();
   if (await page.getByText("v1.0", { exact: true }).count()) throw new Error("branch search left a non-matching tag visible");
   await search.fill("v1.0");
   await page.getByText("v1.0", { exact: true }).waitFor();
-  if (await page.locator("span.font-medium").filter({ hasText: /^feature\/search$/ }).count()) throw new Error("tag search left a non-matching branch visible");
+  if (await featureRef.count()) throw new Error("tag search left a non-matching branch visible");
   await search.fill("");
 
   milestone("create tag deployment and hard re-deploy");
@@ -1195,13 +1210,33 @@ try {
 
   await page.getByRole("link", { name: "Fixture site", exact: true }).click();
   await page.waitForURL(`**/dashboard/projects/${id}`);
+  await page.getByRole("button", { name: "Switch to dark theme" }).press("Enter");
+  const tagLink = page.getByRole("link", { name: "Tag release", exact: true });
+  const tagRow = page.getByRole("listitem").filter({ has: tagLink });
+  await tagRow.getByText("Live", { exact: true }).waitFor();
+  await productionRow.getByText("Live", { exact: true }).waitFor();
+  await tagRow.getByText("Latest job", { exact: true }).press("Enter");
+  await tagRow.getByText(/succeeded/i).waitFor();
+  if (await productionRow.getByText(/succeeded/i).isVisible()) throw new Error("opening the tag job also expanded the production job");
+  for (const [row, link, destination, path, target, commit] of [
+    [productionRow, productionLink, deploymentID, publishedPath, "main", mainCommit],
+    [tagRow, tagLink, tagDeployment.id, tagPath, "v1.0", featureCommit]
+  ]) {
+    if (await link.getAttribute("href") !== `/dashboard/projects/${id}/deployments/${destination}`) throw new Error(`incorrect deployment link for ${target}`);
+    const summary = await row.innerText();
+    for (const value of [path, target, commit.slice(0, 7)]) {
+      if (!summary.includes(value)) throw new Error(`missing ${value} from ${summary}`);
+    }
+  }
+  await assertProjectLayout(page);
+  await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
   milestone("refresh success and failure retention");
   const refreshButton = page.getByRole("button", { name: "Refresh branches and tags", exact: true });
   const refreshResponse = page.waitForResponse(response => response.url().endsWith(`/api/projects/${id}/refresh`));
   await refreshButton.click();
   const refreshed = await refreshResponse;
   if (refreshed.status() !== 200 || (await refreshed.json()).code !== "project.refreshed") throw new Error(`successful refresh did not return project.refreshed (${refreshed.status()})`);
-  await page.locator("span.font-medium").filter({ hasText: /^feature\/search$/ }).waitFor();
+  await featureRef.waitFor();
   const refreshedTimestamp = await page.evaluate(async id => (await (await fetch("/api/projects")).json()).data.find(project => project.id === id).lastFetched, id);
   if (!refreshedTimestamp || refreshedTimestamp === initialTimestamp) throw new Error("successful refresh did not update the last-fetch timestamp");
 
@@ -1221,7 +1256,7 @@ try {
   await page.locator('[role="alert"]').filter({ hasText: "The request could not be completed. Try again." }).first().waitFor({ timeout: 5000 });
   if (await page.getByText(/Your current branches and tags are still shown/).count()) throw new Error("successful target refresh incorrectly showed a refresh-failure warning");
   await page.getByText("Fixture site", { exact: true }).waitFor();
-  await page.locator("span.font-medium").filter({ hasText: /^feature\/search$/ }).waitFor();
+  await featureRef.waitFor();
   if ((await page.locator("body").innerText()).includes("SENSITIVE INTERNAL RESPONSE DETAIL")) throw new Error("dashboard exposed an HTTP response body");
   await page.unroute("**/api/projects");
   const timestampAfterReloadFailure = await page.evaluate(async id => (await (await fetch("/api/projects")).json()).data.find(project => project.id === id).lastFetched, id);
@@ -1339,6 +1374,7 @@ try {
   const replacementKeyId = await page.evaluate(async () => (await (await fetch("/api/repository-keys")).json()).data.find(key => key.name === "Replacement SSH key").id);
   await page.goto(`https://${appListen}/dashboard/projects/${sshProject.id}`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "SSH fixture site", exact: true }).waitFor();
+  const lastFetchBeforeAssignment = await page.locator("time[datetime]").first().getAttribute("datetime");
   await page.getByLabel("SSH key").selectOption(replacementKeyId);
   const assignKeyResponse = page.waitForResponse(response => response.url().endsWith(`/api/projects/${sshProject.id}/key`));
   const assignKeyRequest = page.waitForRequest(request => request.url().endsWith(`/api/projects/${sshProject.id}/key`));
@@ -1354,6 +1390,9 @@ try {
       return response.status === 200 && outcome.data?.find(project => project.id === id)?.keyId === keyId;
     }, { id: sshProject.id, keyId: replacementKeyId });
   }, "project key assignment");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByLabel("SSH key").locator("option:checked").filter({ hasText: "Replacement SSH key" }).waitFor({ state: "attached" });
+  if (await page.locator("time[datetime]").first().getAttribute("datetime") !== lastFetchBeforeAssignment) throw new Error("changing the repository key implied a successful fetch");
   await page.getByRole("link", { name: "Repository keys", exact: true }).click();
   await page.waitForURL("**/dashboard/keys");
   await page.locator("li").filter({ hasText: "SSH browser key" }).getByText("0 projects", { exact: true }).waitFor();
@@ -1654,11 +1693,10 @@ try {
   if ((await readFile(join(movedPath, "index.html"), "utf8")) !== "SSH fixture site\n") throw new Error("cancelling deployment deletion changed its publication");
   await page.getByRole("link", { name: "SSH fixture site", exact: true }).click();
   await page.waitForURL(`**/dashboard/projects/${sshProject.id}`);
-  await page.getByRole("button", { name: "Delete project" }).click();
   await page.getByText(/Projects with deployments cannot be deleted/).waitFor();
-  const blockedProjectDelete = page.waitForResponse(response => response.url().endsWith(`/api/projects/${sshProject.id}/delete`));
-  await page.getByRole("button", { name: "Confirm delete" }).click();
-  if ((await blockedProjectDelete).status() !== 409) throw new Error("project deletion was not blocked while a deployment existed");
+  if (await page.getByRole("button", { name: "Delete project", disabled: false }).count()) throw new Error("project deletion was offered while a deployment existed");
+  const blockedStatus = await page.evaluate(async id => (await fetch(`/api/projects/${id}/delete`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, sshProject.id);
+  if (blockedStatus !== 409) throw new Error("project deletion was not blocked while a deployment existed");
   if (!(await page.evaluate(async id => (await (await fetch("/api/projects")).json()).data.some(project => project.id === id), sshProject.id))) throw new Error("blocked project deletion removed the project");
   await page.getByRole("link", { name: "SSH published site", exact: true }).click();
   await page.waitForURL(`**/dashboard/projects/${sshProject.id}/deployments/${sshDeployment.body.id}`);
@@ -1670,7 +1708,7 @@ try {
   await waitFor(async () => { try { await stat(movedPath); return false; } catch (error) { if (error.code === "ENOENT") return true; throw error; } }, "deleted moved publication files");
   if ((await readFile(join(occupiedPath, "keep.txt"), "utf8")) !== "not owned by deployment\n") throw new Error("deleting the moved deployment touched an unrelated occupied folder");
   await page.getByRole("button", { name: "Delete project" }).click();
-  await page.getByText(/Projects with deployments cannot be deleted/).waitFor();
+  await page.getByText(/Delete “SSH fixture site”/).waitFor();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   if (!(await page.evaluate(async id => (await (await fetch("/api/projects")).json()).data.some(project => project.id === id), sshProject.id))) throw new Error("cancelling project deletion changed the project");
   await page.getByRole("button", { name: "Delete project" }).click();

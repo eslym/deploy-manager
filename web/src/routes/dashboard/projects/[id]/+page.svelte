@@ -8,6 +8,7 @@
 	import Deployments from '#lib/components/Deployments.svelte';
 	import WebhookSetup from '#lib/components/WebhookSetup.svelte';
 	import { modalAttachment } from '#lib/modal.js';
+	import { ChevronRight, GitFork, RefreshCw, Search } from '@lucide/svelte';
 	type Project = {
 		id: string;
 		name: string;
@@ -31,9 +32,18 @@
 	let projects = $state<Project[]>([]);
 	let repositoryKeys = $state<RepositoryKey[]>([]);
 	let refs = $state<Record<string, Ref[]>>({});
-	let sshHosts = $state<
-		{ host: string; port: number; fingerprint: string; warning?: string; trusted: boolean }[]
-	>([]);
+	let deploymentCount = $state<number | null>(null);
+	let cleanupPending = $state(false);
+	let checkingDeletion = $state(false);
+	let refreshWarning = $state('');
+	let assigning = $state(false);
+	let keyNotice = $state('');
+	let keyError = $state('');
+	const deleteModal = modalAttachment(
+		() => (projectDeleteConfirmation = ''),
+		() => busy,
+		'#cancel-delete'
+	);
 	let keyAssignments = $state<Record<string, string>>({});
 	let dirtyKeyAssignments = new SvelteSet<string>();
 	let search = $state('');
@@ -76,6 +86,7 @@
 	let resourceDisposers: Array<() => void> = [];
 	let selected = $derived(page.params.id ?? '');
 	let project = $derived(projects.find((item) => item.id === selected));
+	let assignedKey = $derived(repositoryKeys.find((key) => key.id === project?.keyId));
 	let loading = $state(true);
 	let missing = $state(false);
 	let visibleRefs = $derived(
@@ -97,43 +108,37 @@
 				if (!dirtyKeyAssignments.has(project.id)) keyAssignments[project.id] = project.keyId ?? '';
 			}
 			missing = !projects.some((project) => project.id === selected);
+			checkingDeletion = false;
 			projectsReadError = '';
 		} catch (cause) {
 			if (!controller.signal.aborted && selected === projectId)
 				projectsReadError = cause instanceof Error ? cause.message : 'Could not load projects.';
 		}
 	}
-	async function loadSshHosts() {
-		const controller = refreshController;
-		try {
-			const result = (await sdk.sshHosts.list(controller?.signal)).data;
-			if (controller && !controller.signal.aborted && selected === refreshControllerProject)
-				sshHosts = result;
-		} catch {
-			/* Keep the original project error visible. */
-		}
-	}
-	let refreshControllerProject = '';
 	async function assignKey(project: Project) {
+		if (assigning || busy) return;
+		assigning = true;
 		actionController?.abort();
 		const controller = new AbortController();
 		actionController = controller;
 		const projectId = project.id;
 		const keyId = keyAssignments[projectId];
-		error = '';
+		keyError = '';
+		keyNotice = '';
 		try {
 			await sdk.projects.assignKey(projectId, { keyId }, controller.signal);
-			if (
-				!controller.signal.aborted &&
-				selected === projectId &&
-				keyAssignments[projectId] === keyId
-			) {
+			if (controller.signal.aborted || selected !== projectId) return;
+			projects = projects.map((item) => (item.id === projectId ? { ...item, keyId } : item));
+			keyNotice = 'SSH key changed. Refresh branches and tags to check access.';
+			if (keyAssignments[projectId] === keyId) {
 				dirtyKeyAssignments.delete(projectId);
 				keyAssignments[projectId] = keyId;
 			}
 		} catch (cause) {
 			if (!controller.signal.aborted && selected === projectId)
-				error = cause instanceof Error ? cause.message : 'Could not assign the key.';
+				keyError = cause instanceof Error ? cause.message : 'Could not assign the key.';
+		} finally {
+			if (actionController === controller) assigning = false;
 		}
 	}
 	async function loadLfsSettings(id: string) {
@@ -206,16 +211,17 @@
 		refreshController?.abort();
 		const controller = new AbortController();
 		refreshController = controller;
-		refreshControllerProject = project.id;
+		keyNotice = '';
 		busy = true;
 		try {
-			await sdk.projects.refresh(project.id, controller.signal);
-			const refreshedRefs: Ref[] = (await sdk.projects.refs(project.id, controller.signal)).data;
-			const refreshedProjects: Project[] = (await sdk.projects.list(controller.signal)).data;
+			const { data } = await sdk.projects.refresh(project.id, controller.signal);
 			if (controller.signal.aborted || selected !== project.id) return;
-			refs[project.id] = refreshedRefs;
-			projects = refreshedProjects;
-			error = '';
+			refreshWarning = '';
+			projects = projects.map((item) =>
+				item.id === project.id
+					? { ...item, lastFetched: data.lastFetched, warning: data.warning }
+					: item
+			);
 		} catch (cause) {
 			if (controller.signal.aborted || selected !== project.id) return;
 			const message =
@@ -227,15 +233,7 @@
 					: cause instanceof Error
 						? cause.message
 						: 'The request could not be completed. Try again.';
-			projects = projects.map((item) =>
-				item.id === project.id
-					? {
-							...item,
-							warning: `Could not update branches and tags. ${message}`
-						}
-					: item
-			);
-			if (project.url.startsWith('ssh://')) await loadSshHosts();
+			refreshWarning = `Could not update branches and tags. ${message}`;
 		} finally {
 			if (refreshController === controller) {
 				refreshController = undefined;
@@ -244,7 +242,14 @@
 		}
 	}
 	async function deleteProject(project: Project) {
-		if (busy || projectDeleteConfirmation !== project.id) return;
+		if (
+			busy ||
+			cleanupPending ||
+			checkingDeletion ||
+			deploymentCount !== 0 ||
+			projectDeleteConfirmation !== project.id
+		)
+			return;
 		const projectId = project.id;
 		const selectionVersion = lfsSelectionVersion;
 		const isCurrent = () => selectionVersion === lfsSelectionVersion && selected === projectId;
@@ -281,14 +286,10 @@
 							: cause instanceof Error
 								? cause.message
 								: 'Could not confirm whether the project was deleted. Refresh to check its status before trying again.';
-			if (code === 'project.has_deployments') projectDeleteConfirmation = '';
-			if (
-				cleanupAccepted ||
-				(cause instanceof BrowserSDKError &&
-					(cause.outcome.kind !== 'server' || cause.outcome.status >= 500))
-			)
-				projectDeleteConfirmation = '';
-			if (!cleanupAccepted) await loadProjects();
+			projectDeleteConfirmation = '';
+			cleanupPending = cleanupAccepted;
+			checkingDeletion = true;
+			await loadProjects();
 		} finally {
 			if (isCurrent()) busy = false;
 		}
@@ -362,6 +363,12 @@
 		actionController = undefined;
 		refreshController = undefined;
 		busy = false;
+		deploymentCount = null;
+		checkingDeletion = cleanupPending = assigning = false;
+		refreshWarning = keyError = keyNotice = projectDeleteConfirmation = '';
+		lfsError = lfsNotice = '';
+		lfsLoading = true;
+		lfsInternalConfirmation = false;
 		lfsSelectionVersion++;
 		lfsLoadVersion++;
 		loading = true;
@@ -397,6 +404,8 @@
 						loading = false;
 						return;
 					}
+					const fetched = items?.find((item) => item.id === id)?.lastFetched;
+					if (fetched && fetched !== project?.lastFetched) refreshWarning = '';
 					projects = items ?? [];
 					for (const item of projects) {
 						if (!dirtyKeyAssignments.has(item.id)) keyAssignments[item.id] = item.keyId ?? '';
@@ -464,298 +473,490 @@
 </script>
 
 <svelte:head><title>{project?.name ?? 'Project'} · Deploy Manager</title></svelte:head>
-<main class="mx-auto w-[min(100%-2rem,64rem)] min-w-0 py-10">
-	<a
-		class="text-sm font-semibold text-[#214c30] underline underline-offset-4"
-		href="/dashboard/projects">Projects</a
-	>
+<main>
+	<nav aria-label="Breadcrumb">
+		<a href="/dashboard/projects">Projects</a>
+		<ChevronRight size={14} />
+		<span aria-current="page">Project overview</span>
+	</nav>
 	{#if loading}
-		<h1 class="mt-5 text-3xl font-semibold text-[#243528]">Loading project…</h1>
+		<h1>Loading project…</h1>
 	{:else if missing}
-		<h1 class="mt-5 text-3xl font-semibold text-[#243528]">Project not found</h1>
-		<p class="mt-3 text-[#58645b]">This project may have been deleted.</p>
+		<h1>{cleanupPending ? 'Project deleted' : 'Project not found'}</h1>
+		{#if !cleanupPending}<p>This project may have been deleted.</p>{/if}
 	{:else if project}
-		<h1 class="mt-5 text-3xl font-semibold tracking-[-0.03em] text-[#243528]">
-			{project.name}
-		</h1>
-		<p class="mt-2 break-all text-[#58645b]">
-			{project.url}
-		</p>
-	{:else}
-		<h1 class="mt-5 text-3xl font-semibold text-[#243528]">Project unavailable</h1>
-	{/if}
-	{#if error}<p
-			role="alert"
-			class="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-		>
-			{error}
-		</p>{/if}
-	{#if projectsReadError}<p
-			role="alert"
-			class="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-		>
-			{projectsReadError}
-		</p>{/if}
-	{#if keysReadError}<p
-			role="alert"
-			class="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-		>
-			{keysReadError}
-		</p>{/if}
-	{#if refsReadError}<p
-			role="alert"
-			class="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-		>
-			{refsReadError}
-		</p>{/if}
-	{#if !loading && !missing && project}
-		<section class="mt-8 min-w-0">
-			<div class="flex flex-wrap items-center justify-between gap-3">
-				<h2 class="m-0 text-xl font-semibold text-[#243528]">Branches and tags</h2>
-				<button
-					class="min-h-10 rounded-lg border border-[#aeb9ae] px-4 font-semibold text-[#214c30] disabled:opacity-60"
-					aria-label="Refresh project branches and tags"
-					onclick={() => project && refresh(project)}
-					disabled={busy}>Refresh</button
-				>
+		<header>
+			<div class="mark"><GitFork size={25} /></div>
+			<div>
+				<h1>{project.name}</h1>
+				<code>{project.url}</code>
 			</div>
-			{#if project?.lastFetched}<p class="mt-2 text-sm text-[#58645b]">
-					Last updated {new Date(project.lastFetched).toLocaleString()}
-				</p>{/if}
-			{#if project?.warning}<p
-					role="alert"
-					class="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-900"
-				>
-					{project.warning} Your current branches and tags are still shown. For SSH issues,
-					<a class="font-semibold underline" href="/dashboard/ssh-hosts">review SSH host warnings</a
-					> and verify the fingerprint independently before approval.
-				</p>{/if}
-			<section
-				class="mt-4 rounded-lg border border-[#e1e6df] bg-[#f8faf7] p-4"
-				aria-labelledby="storage-heading"
-			>
-				<h3 id="storage-heading" class="m-0 font-semibold text-[#243528]">Repository storage</h3>
-				<p class="mt-2 text-sm text-[#58645b]">
-					Git cache: {formatBytes(project?.gitCacheBytes ?? 0)} · LFS cache: {formatBytes(
-						project?.lfsCacheBytes ?? 0
-					)}
-				</p>
-				{#if cacheRecreateError && cacheRecreateConfirmation !== project?.id}<p
-						role="alert"
-						class="mt-2 text-sm text-red-800"
+		</header>
+	{:else}
+		<h1>Project unavailable</h1>
+	{/if}
+	{#if error}<p role="alert">{error}</p>{/if}
+	{#if projectsReadError || cleanupPending}
+		{#if projectsReadError}<p role="alert">{projectsReadError}</p>{/if}
+		<button onclick={loadProjects} disabled={busy}>Refresh project status</button>
+	{/if}
+	{#if !loading && !missing && project && !cleanupPending}
+		{#key selected}
+			<Deployments projectId={selected} onCount={(count) => (deploymentCount = count)} />
+		{/key}
+		<div class="columns">
+			<section class="panel" aria-labelledby="refs-heading">
+				<div class="row">
+					<div>
+						<h2 id="refs-heading">Branches and tags</h2>
+						<p>
+							Last successful fetch:
+							{#if project.lastFetched}
+								<time datetime={project.lastFetched}
+									>{new Date(project.lastFetched).toLocaleString()}</time
+								>
+							{:else}Never{/if}
+						</p>
+					</div>
+					<button
+						aria-label="Refresh project branches and tags"
+						onclick={() => project && refresh(project)}
+						disabled={busy || assigning}
+						><RefreshCw size={16} />{busy && !projectDeleteConfirmation
+							? 'Refreshing…'
+							: 'Refresh'}</button
 					>
-						{cacheRecreateError}
-					</p>{/if}
-				{#if cacheRecreateNotice}<p role="status" class="mt-2 text-sm text-[#214c30]">
-						{cacheRecreateNotice}
-					</p>{/if}
-				{#if cacheRecreateConfirmation === project?.id}
-					<dialog
-						id="cache-recreate-dialog"
-						{@attach cacheRecreateModal}
-						class="app-modal w-[min(100%-2rem,36rem)] rounded-lg border border-amber-300 bg-amber-50 p-3"
-						aria-labelledby="cache-recreate-title"
-						aria-describedby="cache-recreate-warning"
-					>
-						<h4 id="cache-recreate-title" class="m-0 font-semibold text-amber-950">
-							{cacheClearedProject === project?.id
-								? 'Repository storage cleared'
-								: 'Confirm clearing repository storage'}
-						</h4>
-						{#if cacheClearedProject === project?.id}
-							<p id="cache-recreate-warning" class="mt-2 text-sm text-amber-950">
-								Storage was cleared. Refresh the sizes to see the updated totals.
-							</p>
-						{:else}
-							<p id="cache-recreate-warning" role="alert" class="mt-2 text-sm text-amber-950">
-								This can free disk space. It permanently removes commits no longer reachable from a
-								branch or tag, plus Git LFS files the server can no longer provide. You may lose the
-								ability to redeploy or roll back releases that need them.
-							</p>
-						{/if}
-						{#if cacheRecreateError}<p role="alert" class="mt-2 text-sm text-red-800">
-								{cacheRecreateError}
-							</p>{/if}
-						<div class="mt-3 flex flex-wrap gap-2">
-							<button
-								id="cache-recreate-confirm"
-								class="min-h-9 rounded-lg bg-amber-900 px-3 text-sm font-semibold text-white disabled:opacity-60"
-								onclick={() => project && recreateCache(project)}
-								disabled={cacheRecreateBusy || !project}
-								>{cacheClearedProject === project?.id ? 'Refresh sizes' : 'Clear cache'}</button
+				</div>
+				{#if refreshWarning || project.warning}
+					<p role="alert" class="warning">
+						{refreshWarning || project.warning}
+						{#if refs[selected]?.length}Your current branches and tags are still shown.{/if}
+					</p>
+				{/if}
+				{#if refsReadError}<p role="alert">{refsReadError}</p>{/if}
+				<label class="search">
+					<Search size={16} />
+					<input
+						type="search"
+						aria-label="Search branches and tags"
+						placeholder="Search branches and tags"
+						bind:value={search}
+					/>
+				</label>
+				<ul>
+					{#each visibleRefs as ref (`${ref.kind}/${ref.name}`)}
+						<li>
+							<span class="kind">{ref.kind}</span><strong>{ref.name}</strong><code
+								>{ref.commit}</code
 							>
+						</li>
+					{:else}
+						{#if refs[selected]}<li>
+								{refs[selected].length ? 'No matching refs.' : 'No cached branches or tags.'}
+							</li>
+						{:else if !refsReadError}<li>Loading branches and tags…</li>{/if}
+					{/each}
+				</ul>
+			</section>
+			<div class="stack">
+				{#if project.url.startsWith('ssh://')}
+					<section class="panel">
+						<h2>Repository access</h2>
+						<p>Assigned key: <strong>{assignedKey?.name ?? project.keyId ?? 'None'}</strong></p>
+						{#if keysReadError}<p role="alert">{keysReadError}</p>{/if}
+						{#if keyError}<p role="alert">{keyError}</p>{/if}
+						{#if keyNotice}<p role="status">{keyNotice}</p>{/if}
+						<div class="row">
+							<select
+								aria-label="SSH key"
+								bind:value={keyAssignments[project.id]}
+								onchange={() => dirtyKeyAssignments.add(selected)}
+							>
+								<option value="">Choose a key</option>
+								{#each repositoryKeys as key (key.id)}<option value={key.id}>{key.name}</option
+									>{/each}
+							</select>
 							<button
-								class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold disabled:opacity-60"
-								onclick={() => closeCacheRecreateConfirmation()}
-								disabled={cacheRecreateBusy}
-								>{cacheClearedProject === project?.id ? 'Close' : 'Cancel'}</button
+								onclick={() => project && assignKey(project)}
+								disabled={busy || assigning || !keyAssignments[selected]}>Change SSH key</button
 							>
 						</div>
-					</dialog>
-				{:else}
-					<button
-						id="cache-recreate-trigger"
-						data-cache-recreate-trigger={project?.id ?? ''}
-						class="mt-2 min-h-9 rounded-lg border border-amber-500 px-3 text-sm font-semibold text-amber-950 disabled:opacity-60"
-						onclick={() => project && openCacheRecreateConfirmation(project)}
-						disabled={cacheRecreateBusy || !project}>Clear cache…</button
-					>
+						<div class="row">
+							<a href="/dashboard/keys">Manage repository keys</a>
+							<a href="/dashboard/ssh-hosts">Review SSH host warnings</a>
+						</div>
+					</section>
+				{/if}
+				<section class="panel" aria-labelledby="storage-heading">
+					<h2 id="storage-heading">Repository storage</h2>
+					<p class="mt-2 text-sm text-[#58645b]">
+						Git cache: {formatBytes(project?.gitCacheBytes ?? 0)} · LFS cache: {formatBytes(
+							project?.lfsCacheBytes ?? 0
+						)}
+					</p>
+					{#if cacheRecreateError && cacheRecreateConfirmation !== project?.id}<p
+							role="alert"
+							class="mt-2 text-sm text-red-800"
+						>
+							{cacheRecreateError}
+						</p>{/if}
+					{#if cacheRecreateNotice}<p role="status" class="mt-2 text-sm text-[#214c30]">
+							{cacheRecreateNotice}
+						</p>{/if}
+					{#if cacheRecreateConfirmation === project?.id}
+						<dialog
+							id="cache-recreate-dialog"
+							{@attach cacheRecreateModal}
+							class="app-modal w-[min(100%-2rem,36rem)] rounded-lg border border-amber-300 bg-amber-50 p-3"
+							aria-labelledby="cache-recreate-title"
+							aria-describedby="cache-recreate-warning"
+						>
+							<h4 id="cache-recreate-title" class="m-0 font-semibold text-amber-950">
+								{cacheClearedProject === project?.id
+									? 'Repository storage cleared'
+									: 'Confirm clearing repository storage'}
+							</h4>
+							{#if cacheClearedProject === project?.id}
+								<p id="cache-recreate-warning" class="mt-2 text-sm text-amber-950">
+									Storage was cleared. Refresh the sizes to see the updated totals.
+								</p>
+							{:else}
+								<p id="cache-recreate-warning" role="alert" class="mt-2 text-sm text-amber-950">
+									This can free disk space. It permanently removes commits no longer reachable from
+									a branch or tag, plus Git LFS files the server can no longer provide. You may lose
+									the ability to redeploy or roll back releases that need them.
+								</p>
+							{/if}
+							{#if cacheRecreateError}<p role="alert" class="mt-2 text-sm text-red-800">
+									{cacheRecreateError}
+								</p>{/if}
+							<div class="mt-3 flex flex-wrap gap-2">
+								<button
+									id="cache-recreate-confirm"
+									class="min-h-9 rounded-lg bg-amber-900 px-3 text-sm font-semibold text-white disabled:opacity-60"
+									onclick={() => project && recreateCache(project)}
+									disabled={cacheRecreateBusy || !project}
+									>{cacheClearedProject === project?.id ? 'Refresh sizes' : 'Clear cache'}</button
+								>
+								<button
+									class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold disabled:opacity-60"
+									onclick={() => closeCacheRecreateConfirmation()}
+									disabled={cacheRecreateBusy}
+									>{cacheClearedProject === project?.id ? 'Close' : 'Cancel'}</button
+								>
+							</div>
+						</dialog>
+					{:else}
+						<button
+							id="cache-recreate-trigger"
+							data-cache-recreate-trigger={project?.id ?? ''}
+							class="mt-2 min-h-9 rounded-lg border border-amber-500 px-3 text-sm font-semibold text-amber-950 disabled:opacity-60"
+							onclick={() => project && openCacheRecreateConfirmation(project)}
+							disabled={cacheRecreateBusy || !project}>Clear cache…</button
+						>
+					{/if}
+				</section>
+			</div>
+		</div>
+		<div class="columns">
+			<section class="panel">
+				<h2>Git LFS destinations</h2>
+				<p class="mt-2 text-sm text-[#58645b]">
+					Choose the HTTPS server and exact HTTPS origins this project may use for LFS downloads.
+					Verify each destination independently before saving.
+				</p>
+				{#if lfsLoading}<p class="mt-4 text-sm text-[#58645b]">Loading settings…</p>{:else}
+					{#if lfsError}<p
+							role="alert"
+							class="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
+						>
+							{lfsError}
+						</p>{/if}
+					{#if lfsNotice}<p role="status" class="mt-4 text-sm text-[#214c30]">{lfsNotice}</p>{/if}
+					<form class="mt-4 grid gap-4" onsubmit={saveLfsSettings}>
+						<label class="grid gap-1 text-sm font-medium text-[#354238]" for="lfs-endpoint"
+							>LFS server URL
+							<input
+								id="lfs-endpoint"
+								class="min-h-11 min-w-0 rounded-lg border border-[#aeb9ae] px-3"
+								bind:value={lfsEndpoint}
+								placeholder="https://lfs.example.com/owner/repository.git/info/lfs"
+							/>
+						</label>
+						{#if lfsSuggestedEndpoint}
+							<div class="text-sm text-[#58645b]">
+								Suggestion (not approved): <code class="break-all">{lfsSuggestedEndpoint}</code>
+								<button
+									type="button"
+									class="ml-2 rounded-lg border border-[#aeb9ae] px-3 py-1 text-[#214c30]"
+									onclick={() => (lfsEndpoint = lfsSuggestedEndpoint)}>Use suggestion</button
+								>
+							</div>
+						{/if}
+						<label class="grid gap-1 text-sm font-medium text-[#354238]" for="lfs-origins"
+							>Object download origins
+							<textarea
+								id="lfs-origins"
+								class="min-h-28 min-w-0 rounded-lg border border-[#aeb9ae] p-3 font-mono text-sm"
+								bind:value={lfsOrigins}
+								placeholder="https://objects.example.com"
+								aria-describedby="lfs-origins-note"></textarea>
+						</label>
+						<p id="lfs-origins-note" class="-mt-3 text-sm text-[#58645b]">
+							Enter one exact HTTPS origin per line, such as https://objects.example.com:8443. Do
+							not include paths or credentials.
+						</p>
+						<label class="flex items-start gap-2 text-sm text-[#354238]">
+							<input type="checkbox" class="mt-1" bind:checked={lfsAllowInternal} />
+							<span>Allow downloads from internal network addresses</span>
+						</label>
+						{#if lfsAllowInternal}
+							<label
+								class="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+							>
+								<input type="checkbox" class="mt-1" bind:checked={lfsInternalConfirmation} />
+								<span
+									>I independently verified the internal destinations and intend to allow them.</span
+								>
+							</label>
+						{/if}
+						<button
+							class="min-h-11 w-fit rounded-lg bg-[#214c30] px-5 font-semibold text-white disabled:opacity-60"
+							disabled={lfsBusy || (lfsAllowInternal && !lfsInternalConfirmation)}
+							>Save LFS settings</button
+						>
+					</form>
 				{/if}
 			</section>
-			<div class="mt-4 border-t border-[#e1e6df] pt-4">
-				{#if projectDeleteConfirmation === project?.id}
-					<div
-						class="rounded-lg border border-red-200 bg-red-50 p-3"
-						aria-label="Confirm project deletion"
-					>
-						<p class="m-0 text-sm text-red-900">
-							Delete “{project?.name}”? Projects with deployments cannot be deleted.
-						</p>
-						<div class="mt-3 flex gap-2">
-							<button
-								class="min-h-9 rounded-lg bg-red-800 px-3 text-sm font-semibold text-white disabled:opacity-60"
-								onclick={() => project && deleteProject(project)}
-								disabled={busy}>Confirm delete</button
-							>
-							<button
-								class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold disabled:opacity-60"
-								onclick={() => (projectDeleteConfirmation = '')}
-								disabled={busy}>Cancel</button
-							>
-						</div>
-					</div>
-				{:else}
-					<button
-						class="min-h-10 rounded-lg border border-red-300 px-4 font-semibold text-red-800 disabled:opacity-60"
-						onclick={() => (projectDeleteConfirmation = project?.id ?? '')}
-						disabled={busy || !project}>Delete project</button
-					>
-				{/if}
+			<div class="stack hooks">
+				{#key selected}
+					<WebhookSetup projectId={selected} provider="github" />
+					<WebhookSetup projectId={selected} provider="gitea" />
+				{/key}
 			</div>
-			{#if project?.url.startsWith('ssh://')}
-				<p class="mt-4 text-sm text-[#58645b]">
-					Need another key? <a class="font-semibold text-[#214c30] underline" href="/dashboard/keys"
-						>Manage repository keys</a
-					>.
-					<a class="font-semibold text-[#214c30] underline" href="/dashboard/ssh-hosts"
-						>Review SSH host warnings</a
-					> if the host is unrecognized.
-				</p>
-				<label class="mt-4 grid gap-1 text-sm font-medium text-[#354238]"
-					>SSH key
-					<select
-						class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
-						bind:value={keyAssignments[project.id]}
-						onchange={() => dirtyKeyAssignments.add(project.id)}
-					>
-						<option value="">Choose a key</option>
-						{#each repositoryKeys as key (key.id)}<option value={key.id}>{key.name}</option>{/each}
-					</select>
-				</label>
-				<button
-					class="mt-2 rounded-lg border border-[#aeb9ae] px-4 py-2 text-sm"
-					onclick={() => assignKey(project)}
-					disabled={!keyAssignments[project.id]}>Change SSH key</button
-				>
+		</div>
+		<section class="panel row">
+			{#if deploymentCount === null}
+				<p>Deployment count unavailable. Check deployments before deleting this project.</p>
+			{:else if deploymentCount > 0}
+				<p>Projects with deployments cannot be deleted. Remove all deployments first.</p>
+			{:else}
+				<p>Deleting this project permanently removes its settings and repository cache.</p>
 			{/if}
-			<label class="mt-4 grid gap-1 text-sm font-medium text-[#354238]"
-				>Search branches and tags<input
-					class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
-					bind:value={search}
-				/></label
+			<button
+				class="danger"
+				onclick={() => (projectDeleteConfirmation = selected)}
+				disabled={busy || assigning || checkingDeletion || deploymentCount !== 0}
+				>Delete project</button
 			>
-			<ul class="mt-3 grid gap-2 p-0">
-				{#each visibleRefs as ref (`${ref.kind}/${ref.name}`)}<li
-						class="list-none rounded-lg border border-[#e1e6df] p-3"
-					>
-						<span
-							class="mr-2 inline-block rounded bg-[#edf3ed] px-2 py-1 text-xs font-semibold text-[#214c30] uppercase"
-							>{ref.kind}</span
-						><span class="font-medium break-all">{ref.name}</span><code
-							class="mt-1 block text-xs break-all text-[#58645b]">{ref.commit}</code
-						>
-					</li>{:else}<li class="list-none py-4 text-[#58645b]">No matching refs.</li>{/each}
-			</ul>
-		</section>
-		<section class="mt-8 min-w-0 rounded-xl border border-[#e1e6df] bg-white p-5">
-			<h2 class="m-0 text-xl font-semibold text-[#243528]">Git LFS destinations</h2>
-			<p class="mt-2 text-sm text-[#58645b]">
-				Choose the HTTPS server and exact HTTPS origins this project may use for LFS downloads.
-				Verify each destination independently before saving.
-			</p>
-			{#if lfsLoading}<p class="mt-4 text-sm text-[#58645b]">Loading settings…</p>{:else}
-				{#if lfsError}<p
-						role="alert"
-						class="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-					>
-						{lfsError}
-					</p>{/if}
-				{#if lfsNotice}<p role="status" class="mt-4 text-sm text-[#214c30]">{lfsNotice}</p>{/if}
-				<form class="mt-4 grid gap-4" onsubmit={saveLfsSettings}>
-					<label class="grid gap-1 text-sm font-medium text-[#354238]" for="lfs-endpoint"
-						>LFS server URL
-						<input
-							id="lfs-endpoint"
-							class="min-h-11 min-w-0 rounded-lg border border-[#aeb9ae] px-3"
-							bind:value={lfsEndpoint}
-							placeholder="https://lfs.example.com/owner/repository.git/info/lfs"
-						/>
-					</label>
-					{#if lfsSuggestedEndpoint}
-						<div class="text-sm text-[#58645b]">
-							Suggestion (not approved): <code class="break-all">{lfsSuggestedEndpoint}</code>
-							<button
-								type="button"
-								class="ml-2 rounded-lg border border-[#aeb9ae] px-3 py-1 text-[#214c30]"
-								onclick={() => (lfsEndpoint = lfsSuggestedEndpoint)}>Use suggestion</button
-							>
-						</div>
-					{/if}
-					<label class="grid gap-1 text-sm font-medium text-[#354238]" for="lfs-origins"
-						>Object download origins
-						<textarea
-							id="lfs-origins"
-							class="min-h-28 min-w-0 rounded-lg border border-[#aeb9ae] p-3 font-mono text-sm"
-							bind:value={lfsOrigins}
-							placeholder="https://objects.example.com"
-							aria-describedby="lfs-origins-note"></textarea>
-					</label>
-					<p id="lfs-origins-note" class="-mt-3 text-sm text-[#58645b]">
-						Enter one exact HTTPS origin per line, such as https://objects.example.com:8443. Do not
-						include paths or credentials.
+			{#if projectDeleteConfirmation === selected}
+				<dialog
+					class="app-modal"
+					{@attach deleteModal}
+					aria-label="Confirm project deletion"
+					aria-describedby="delete-message"
+				>
+					<h2>Delete “{project.name}”?</h2>
+					<code>{project.url}</code>
+					<p id="delete-message">
+						This permanently removes the project and its cache. Projects with deployments cannot be
+						deleted.
 					</p>
-					<label class="flex items-start gap-2 text-sm text-[#354238]">
-						<input type="checkbox" class="mt-1" bind:checked={lfsAllowInternal} />
-						<span>Allow downloads from internal network addresses</span>
-					</label>
-					{#if lfsAllowInternal}
-						<label
-							class="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+					<div class="row">
+						<button
+							id="cancel-delete"
+							onclick={() => (projectDeleteConfirmation = '')}
+							disabled={busy}>Cancel</button
 						>
-							<input type="checkbox" class="mt-1" bind:checked={lfsInternalConfirmation} />
-							<span
-								>I independently verified the internal destinations and intend to allow them.</span
-							>
-						</label>
-					{/if}
-					<button
-						class="min-h-11 w-fit rounded-lg bg-[#214c30] px-5 font-semibold text-white disabled:opacity-60"
-						disabled={lfsBusy || (lfsAllowInternal && !lfsInternalConfirmation)}
-						>Save LFS settings</button
-					>
-				</form>
+						<button
+							class="danger"
+							onclick={() => project && deleteProject(project)}
+							disabled={busy || deploymentCount !== 0}>Confirm delete</button
+						>
+					</div>
+				</dialog>
 			{/if}
 		</section>
-		<div class="min-w-0">
-			{#key selected}
-				<Deployments projectId={selected} />
-			{/key}
-		</div>
-		<div class="min-w-0">
-			{#key selected}
-				<WebhookSetup projectId={selected} provider="github" />
-				<WebhookSetup projectId={selected} provider="gitea" />
-			{/key}
-		</div>
 	{/if}
 </main>
+
+<style>
+	main,
+	.stack,
+	.columns {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 20px;
+		align-items: start;
+	}
+	main {
+		width: min(var(--content-width), 100% - 32px);
+		margin: auto;
+		padding: 32px 0 48px;
+	}
+	@media (min-width: 920px) {
+		.columns {
+			grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+		}
+	}
+	nav,
+	header,
+	.row,
+	.search,
+	li,
+	button {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	nav,
+	p,
+	code,
+	li {
+		color: var(--muted);
+		font-size: 13px;
+	}
+	header {
+		gap: 16px;
+	}
+	.mark {
+		flex: none;
+		display: grid;
+		place-items: center;
+		width: 52px;
+		height: 52px;
+		border-radius: var(--card-radius);
+		background: var(--soft);
+		color: var(--accent);
+	}
+	.row,
+	li {
+		flex-wrap: wrap;
+		justify-content: space-between;
+	}
+	a {
+		color: var(--accent);
+		font-size: 14px;
+	}
+	a:hover {
+		text-decoration: underline;
+	}
+	.panel,
+	.hooks > :global(section),
+	dialog.app-modal {
+		min-width: 0;
+		background: var(--paper);
+		border: 1px solid var(--line);
+		border-radius: var(--card-radius);
+		padding: 20px;
+		box-shadow: var(--shadow);
+	}
+	.hooks > :global(section) {
+		margin: 0;
+	}
+	dialog.app-modal {
+		width: min(100% - 32px, 32rem);
+		border-radius: 16px;
+	}
+	dialog p,
+	.panel > .row,
+	.search {
+		margin-top: 12px;
+	}
+	.panel > .row:first-child {
+		margin-top: 0;
+	}
+	button,
+	select,
+	.search,
+	#lfs-endpoint,
+	#lfs-origins {
+		border: 1px solid var(--line);
+		background: var(--paper);
+		color: var(--fg);
+		border-radius: var(--control-radius);
+		min-height: 40px;
+		padding-inline: 12px;
+		min-width: 0;
+		max-width: 100%;
+		font-size: 14px;
+	}
+	button {
+		font-weight: 500;
+		justify-content: center;
+		width: fit-content;
+	}
+	button:hover:enabled {
+		background: var(--faint);
+	}
+	button:disabled {
+		opacity: 0.6;
+	}
+	button.danger {
+		color: var(--err);
+		background: var(--rose);
+	}
+	form > button,
+	#cache-recreate-confirm {
+		background: var(--primary);
+		color: white;
+	}
+	form > button:hover:enabled,
+	#cache-recreate-confirm:hover:enabled {
+		background: var(--primary);
+		filter: brightness(1.15);
+	}
+	select {
+		flex: 1 1 160px;
+	}
+	.search {
+		color: var(--muted);
+	}
+	.search:focus-within {
+		outline: 3px solid var(--accent);
+		outline-offset: 2px;
+	}
+	.search input {
+		min-width: 0;
+		width: 100%;
+		color: var(--fg);
+		outline: none;
+	}
+	ul {
+		margin-top: 12px;
+		max-height: 20rem;
+		overflow-y: auto;
+	}
+	li {
+		border-top: 1px solid var(--line);
+		padding: 10px 0;
+	}
+	strong {
+		color: var(--fg);
+	}
+	li strong {
+		flex: 1 1 90px;
+		font-size: 14px;
+	}
+	.kind {
+		background: var(--faint);
+		border-radius: 6px;
+		padding: 2px 8px;
+	}
+	p[role='alert'],
+	.warning {
+		margin-top: 12px;
+		padding: 12px;
+		border-radius: 9px;
+		background: var(--rose);
+		color: var(--err);
+	}
+	p.warning,
+	#cache-recreate-warning {
+		background: var(--gold);
+		color: var(--warn);
+	}
+	p[role='status'] {
+		color: var(--ok);
+	}
+</style>

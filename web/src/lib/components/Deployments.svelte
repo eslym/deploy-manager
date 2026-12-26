@@ -9,21 +9,15 @@
 	import { PublicationStatusUnavailableError } from '#lib/publication-status.js';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
+	import { ChevronRight, GitBranch, GitCommitHorizontal, Tag } from '@lucide/svelte';
+	import type { Deployment } from '#lib/sdk/deployments.js';
+	import LatestJob from './LatestJob.svelte';
 
 	type Ref = { kind: 'branch' | 'tag'; name: string; commit: string };
-	type Deployment = {
-		id: string;
-		projectId: string;
-		name: string;
-		publicationPath: string;
-		targetKind: string;
-		targetName?: string;
-		commit: string;
-		liveCommit?: string;
-		status: string;
-		automationPaused: boolean;
-	};
-	let { projectId }: { projectId: string } = $props();
+	let { projectId, onCount }: { projectId: string; onCount: (count: number | null) => void } =
+		$props();
+	const icons = { branch: GitBranch, tag: Tag, commit: GitCommitHorizontal };
+	let listError = $state('');
 	let refs = $state.raw<Ref[]>([]);
 	let refsLoaded = false;
 	let deploymentsLoaded = $state(false);
@@ -66,7 +60,7 @@
 
 	async function create(event: SubmitEvent) {
 		event.preventDefault();
-		if (busy || !selectedTarget || !validPublicationPath || !publicationRoot) return;
+		if (busy || listError || !selectedTarget || !validPublicationPath || !publicationRoot) return;
 		busy = true;
 		error = '';
 		try {
@@ -127,6 +121,7 @@
 	}
 
 	onMount(() => {
+		onCount(null);
 		const id = projectId;
 		const version = ++viewVersion;
 		const current = () => version === viewVersion && id === projectId;
@@ -137,17 +132,16 @@
 				onValue: (all, cause) => {
 					if (!current()) return;
 					if (cause) {
-						if (cause instanceof PublicationStatusUnavailableError) {
-							deployments = [];
-							deploymentsLoaded = false;
-							publicationRoot = '';
-						}
-						error = cause instanceof Error ? cause.message : 'Could not load deployments.';
+						deployments = [];
+						deploymentsLoaded = false;
+						onCount(null);
+						listError = cause instanceof Error ? cause.message : 'Could not load deployments.';
 						return;
 					}
 					deployments = all!.filter((item) => item.projectId === id);
 					deploymentsLoaded = true;
-					error = '';
+					onCount(deployments.length);
+					listError = '';
 				}
 			}),
 			sdk.resources.subscribe({
@@ -203,11 +197,65 @@
 	});
 </script>
 
-<section
-	class="mt-8 rounded-xl border border-[#e1e6df] bg-white p-5"
-	aria-labelledby="deployments-heading"
->
-	<h2 id="deployments-heading" class="m-0 text-xl font-semibold text-[#243528]">Deployments</h2>
+<section aria-labelledby="deployments-heading">
+	<h2 id="deployments-heading">Deployments</h2>
+	{#if listError}
+		<p role="alert" class="notice">
+			{listError}
+			<button class="underline" onclick={() => location.reload()}>Reload page</button>
+		</p>
+	{:else if !deploymentsLoaded}
+		<p role="status" class="notice">Loading deployments…</p>
+	{:else if !deployments.length}
+		<p class="notice">No deployments for this project yet.</p>
+	{:else}
+		<ul>
+			{#each deployments as item (item.id)}
+				{@const Icon = icons[item.targetKind]}
+				<li>
+					<div>
+						<h3>
+							<a href={`/dashboard/projects/${projectId}/deployments/${item.id}`}>
+								{item.name}<ChevronRight size={16} aria-hidden="true" />
+							</a>
+						</h3>
+						<p class="target">
+							<Icon size={15} aria-hidden="true" />
+							<span>Target {item.targetKind}: <code>{item.targetName || item.commit}</code></span>
+						</p>
+					</div>
+					<div>
+						<p>Publication path: <code>{item.publicationPath}</code></p>
+						{#if item.liveCommit}
+							<p>Live commit: <code>{item.liveCommit}</code></p>
+						{:else}
+							<p>No live release</p>
+						{/if}
+						<LatestJob deploymentId={item.id} />
+					</div>
+					<div class="state">
+						<p class="publication">
+							Publication status:
+							<span class="pill" data-status={item.status}>
+								{item.status.replaceAll('_', ' ').replace(/^./, (letter) => letter.toUpperCase())}
+							</span>
+						</p>
+						{#if item.targetKind === 'branch'}
+							<p class={{ paused: item.automationPaused }}>
+								{item.automationPaused
+									? 'Automatic deployment paused'
+									: 'Automatic deployment enabled'}
+							</p>
+						{/if}
+					</div>
+				</li>
+			{/each}
+		</ul>
+	{/if}
+</section>
+
+<section aria-labelledby="create-heading">
+	<h2 id="create-heading">New deployment</h2>
 	{#if error}<p
 			role="alert"
 			class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
@@ -215,7 +263,9 @@
 			{error}
 		</p>{/if}
 	<div class="mt-4 flex flex-wrap items-end gap-3">
-		<label class="grid min-w-56 flex-1 gap-1 text-sm font-medium text-[#354238]" for="branch-search"
+		<label
+			class="grid min-w-0 grow basis-56 gap-1 text-sm font-medium text-[#354238]"
+			for="branch-search"
 			>Find a branch or tag
 			<input
 				id="branch-search"
@@ -285,37 +335,142 @@
 		{/if}
 		<button
 			class="min-h-11 w-fit self-start rounded-lg bg-[#214c30] px-5 font-semibold text-white disabled:opacity-60 sm:col-span-2"
-			disabled={busy || !selectedTarget || !validPublicationPath || !publicationRoot}
+			disabled={busy || !selectedTarget || !validPublicationPath || !publicationRoot || !!listError}
 			>Create deployment</button
 		>
 	</form>
-	<ul class="mt-5 grid gap-3 p-0">
-		{#each deployments as item (item.id)}
-			<li class="list-none rounded-lg border border-[#e1e6df] p-4">
-				<h3 class="m-0 font-semibold text-[#243528]">
-					<a
-						class="text-[#214c30] underline underline-offset-4"
-						href={`/dashboard/projects/${projectId}/deployments/${item.id}`}>{item.name}</a
-					>
-				</h3>
-				<p class="mt-1 text-sm text-[#58645b]">
-					Publication path: <code class="break-all">{item.publicationPath}</code>
-				</p>
-				<p class="mt-1 text-sm text-[#58645b]">
-					{item.status === 'live' ? 'Live' : item.status} · Target {item.targetKind}: {item.targetKind ===
-					'commit'
-						? item.commit
-						: (item.targetName ?? item.commit)}
-				</p>
-				{#if item.targetKind === 'branch'}<p class="mt-1 text-sm text-[#354238]">
-						{item.automationPaused ? 'Automatic deployment paused' : 'Automatic deployment enabled'}
-					</p>{/if}
-				{#if item.liveCommit}<p class="mt-1 text-sm text-[#58645b]">
-						Live commit: {item.liveCommit}
-					</p>{/if}
-			</li>
-		{:else}<li class="list-none py-2 text-sm text-[#58645b]">
-				{deploymentsLoaded ? 'No deployments for this project yet.' : 'Loading deployments…'}
-			</li>{/each}
-	</ul>
 </section>
+
+<style>
+	section {
+		container-type: inline-size;
+		min-width: 0;
+		padding: clamp(16px, 2vw, 22px);
+		border: 1px solid var(--line);
+		border-radius: var(--card-radius);
+		background: var(--paper);
+		box-shadow: var(--shadow);
+	}
+
+	li,
+	.notice {
+		margin-top: 16px;
+		padding-top: 16px;
+		border-top: 1px solid var(--line);
+		color: var(--muted);
+		font-size: 13px;
+	}
+
+	li {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 240px;
+		align-items: center;
+		gap: 16px;
+	}
+
+	li > div {
+		display: grid;
+		gap: 5px;
+		min-width: 0;
+	}
+
+	a,
+	.target,
+	.publication,
+	.pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+	}
+
+	a {
+		color: var(--accent);
+		font-size: 16px;
+		font-weight: 700;
+		letter-spacing: -0.028em;
+	}
+
+	a:hover {
+		text-decoration: underline;
+	}
+
+	code {
+		color: var(--fg);
+		white-space: pre-wrap;
+	}
+
+	.state {
+		justify-items: end;
+	}
+
+	.publication {
+		flex-wrap: wrap;
+	}
+
+	.pill {
+		background: var(--faint);
+		color: var(--fg);
+		border-radius: 15px;
+		padding: 1px 9px;
+		font-weight: 600;
+		line-height: 22px;
+	}
+
+	.pill::before {
+		content: '';
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: currentColor;
+	}
+
+	[data-status='live'] {
+		color: var(--ok);
+		background: var(--soft);
+	}
+
+	[data-status$='failed'] {
+		background: var(--rose);
+	}
+
+	[data-status$='failed'],
+	.notice[role='alert'] {
+		color: var(--err);
+	}
+
+	.paused {
+		color: var(--warn);
+		font-weight: 600;
+	}
+
+	label,
+	input,
+	select {
+		min-width: 0;
+		background: var(--paper);
+	}
+
+	@container (max-width: 820px) {
+		li {
+			grid-template-columns: 1fr;
+			gap: 8px;
+		}
+
+		.state {
+			display: flex;
+			align-items: center;
+			flex-wrap: wrap;
+			gap: 10px;
+		}
+	}
+
+	@container (max-width: 540px) {
+		form {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		form button {
+			grid-column: 1;
+		}
+	}
+</style>
