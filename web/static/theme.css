@@ -22,7 +22,8 @@
 	--muted: #66716f;
 	--line: #e0e5e4;
 	--faint: #f3f5f5;
-	--accent: #12664f;
+	--primary: #12664f;
+	--accent: var(--primary);
 	--soft: #e3f4eb;
 	--ok: #127454;
 	--err: #bb3b38;
@@ -34,7 +35,6 @@
 	--content-width: 1184px;
 	--control-radius: 9px;
 	--card-radius: 14px;
-	--primary: #12664f;
 }
 
 :root[data-theme='dark'] {
@@ -56,6 +56,8 @@
 }
 
 .sveltekit-root {
+	font-synthesis: none;
+	text-rendering: optimizeLegibility;
 	font:
 		16px/1.5 Inter,
 		sans-serif;
@@ -152,55 +154,8 @@
 		color: var(--err);
 	}
 
-	/* Map existing screens to theme tokens until each screen migrates. */
-	.bg-white,
 	dialog {
 		background: var(--paper);
 		color: var(--fg);
-	}
-	.bg-\[\#214c30\] {
-		background: var(--primary);
-	}
-	.bg-\[\#edf3ed\],
-	.bg-\[\#eef2ec\],
-	.bg-\[\#f4f7f3\],
-	.bg-\[\#f8faf7\],
-	.bg-\[\#fafbf9\],
-	.hover\:bg-\[\#f4f7f3\]:hover {
-		background: var(--faint);
-	}
-	.text-\[\#214c30\] {
-		color: var(--accent);
-	}
-	.text-\[\#243528\],
-	.text-\[\#354238\] {
-		color: var(--fg);
-	}
-	.text-\[\#526957\],
-	.text-\[\#58645b\],
-	.text-\[\#637166\] {
-		color: var(--muted);
-	}
-	.border-\[\#e1e6df\],
-	.border-\[\#d5ddd4\],
-	.border-\[\#d7ded6\] {
-		border-color: var(--line);
-	}
-	.border-\[\#aeb9ae\] {
-		border-color: var(--muted);
-	}
-	.text-red-800,
-	.text-red-900 {
-		color: var(--err);
-	}
-	.bg-red-50 {
-		background: var(--rose);
-	}
-	.text-amber-900,
-	.text-amber-950 {
-		color: var(--warn);
-	}
-	.bg-amber-50 {
-		background: var(--gold);
 	}
 }

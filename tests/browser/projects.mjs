@@ -110,6 +110,8 @@ async function assertDashboardAlignment(context) {
       if (load === "reload") await page.reload();
       await heading.waitFor();
       await page.evaluate(() => document.fonts.ready);
+      if (load === "reload" && await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme) !== "light")
+        throw new Error(`${name} lost the light theme on reload`);
       for (const width of [1280, 360]) {
         await page.setViewportSize({ width, height: 800 });
         const theme = load === "navigation" ? "light" : "dark";
@@ -146,6 +148,8 @@ async function assertDashboardAlignment(context) {
     await page.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: label }).press("Enter");
     await visit(label === "SSH hosts" ? "SSH host keys" : label);
   }
+  await brand.press("Enter");
+  await visit("Dashboard");
   await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
   await page.close();
 }

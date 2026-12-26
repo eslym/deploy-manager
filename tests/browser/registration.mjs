@@ -31,6 +31,15 @@ function watchCredentialSecrets(page, ...secrets) {
   };
 }
 
+const credentialBounds = new Map();
+async function compareCredentialFields(field, width, title) {
+  const box = await field.boundingBox();
+  if (!credentialBounds.has(width)) credentialBounds.set(width, box);
+  const baseline = credentialBounds.get(width);
+  if (["x", "width", "height"].some(key => Math.abs(box[key] - baseline[key]) > 1))
+    throw new Error(`${title} field differs from other credential forms at ${width}px`);
+}
+
 async function checkCredentialForm(context, link, title, action) {
   const probe = await context.newPage();
   const { origin, pathname, hash } = new URL(link);
@@ -50,6 +59,7 @@ async function checkCredentialForm(context, link, title, action) {
       const field = probe.locator('input[autocomplete="new-password"]');
       await field.waitFor();
       await probe.getByRole("heading", { name: title }).waitFor();
+      await compareCredentialFields(field, width, title);
       if (new URL(probe.url()).hash || await field.evaluate(node => getComputedStyle(node).colorScheme) !== theme)
         throw new Error(`${title} lost theme or retained fragment`);
       await probe.keyboard.press("Tab");
@@ -538,6 +548,7 @@ try {
       const password = authPage.getByLabel("Password");
       await password.waitFor();
       await assertFitsViewport(authPage, "Sign in");
+      await compareCredentialFields(password, width, "Sign in");
       if (await password.evaluate(node => getComputedStyle(node).colorScheme) !== theme ||
           await password.getAttribute("autocomplete") !== "current-password")
         throw new Error(`Sign-in theme or autocomplete lost at ${width}px`);

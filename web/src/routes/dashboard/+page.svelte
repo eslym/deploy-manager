@@ -43,15 +43,8 @@
 </main>
 
 <style>
-	h1 {
-		font-size: 32px;
-		font-weight: 700;
-		line-height: 1.25;
-		letter-spacing: -0.048em;
-	}
 	h2 {
 		font-size: 18px;
-		font-weight: 700;
 		letter-spacing: -0.038em;
 		margin-right: auto;
 	}
