@@ -169,14 +169,27 @@
 			if (isCurrent()) lfsLoading = false;
 		}
 	}
+	function resetLfsVerification() {
+		lfsInternalConfirmation = false;
+		lfsNotice = '';
+	}
+
 	async function saveLfsSettings(event: SubmitEvent) {
 		event.preventDefault();
-		if (lfsBusy || !selected) return;
+		if (lfsBusy || !project || (lfsAllowInternal && !lfsInternalConfirmation)) return;
 		const projectId = selected;
 		const selectionVersion = lfsSelectionVersion;
+		const objectOrigins = lfsOrigins
+			.split(/\r?\n/)
+			.map((origin) => origin.trim())
+			.filter(Boolean);
 		if (
 			!window.confirm(
-				'Save these LFS destinations? Only continue if you independently verified them.'
+				`Save these LFS destinations for ${project.name}?\n\n` +
+					`LFS server URL: ${lfsEndpoint || 'None'}\n` +
+					`Object download origins:\n${objectOrigins.join('\n') || 'None'}\n` +
+					`Internal network addresses: ${lfsAllowInternal ? 'Allowed' : 'Blocked'}\n\n` +
+					'Only continue if you independently verified each destination.'
 			)
 		)
 			return;
@@ -186,10 +199,7 @@
 		try {
 			await sdk.lfs.save(projectId, {
 				endpoint: lfsEndpoint,
-				objectOrigins: lfsOrigins
-					.split(/\r?\n/)
-					.map((origin) => origin.trim())
-					.filter(Boolean),
+				objectOrigins,
 				allowInternal: lfsAllowInternal,
 				confirmation: lfsConfirmation,
 				...(lfsAllowInternal ? { internalConfirmation: lfsConfirmation } : {})
@@ -661,68 +671,82 @@
 		<div class="columns">
 			<section class="panel">
 				<h2>Git LFS destinations</h2>
-				<p class="mt-2 text-sm text-[#58645b]">
-					Choose the HTTPS server and exact HTTPS origins this project may use for LFS downloads.
-					Verify each destination independently before saving.
+				<p class="mt-2">
+					These destinations apply to all deployments in this project. Saving does not publish a
+					release. Verify each HTTPS destination independently before saving.
 				</p>
-				{#if lfsLoading}<p class="mt-4 text-sm text-[#58645b]">Loading settings…</p>{:else}
-					{#if lfsError}<p
-							role="alert"
-							class="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-						>
-							{lfsError}
-						</p>{/if}
-					{#if lfsNotice}<p role="status" class="mt-4 text-sm text-[#214c30]">{lfsNotice}</p>{/if}
-					<form class="mt-4 grid gap-4" onsubmit={saveLfsSettings}>
-						<label class="grid gap-1 text-sm font-medium text-[#354238]" for="lfs-endpoint"
+				{#if lfsLoading}
+					<p role="status">Loading settings…</p>
+				{:else}
+					{#if lfsError}<p role="alert">{lfsError}</p>{/if}
+					{#if lfsNotice}<p role="status">{lfsNotice}</p>{/if}
+					<form class="mt-4 grid gap-4 text-sm" onsubmit={saveLfsSettings}>
+						<label class="grid gap-1 font-medium" for="lfs-endpoint"
 							>LFS server URL
 							<input
 								id="lfs-endpoint"
-								class="min-h-11 min-w-0 rounded-lg border border-[#aeb9ae] px-3"
+								class="mono"
+								disabled={lfsBusy}
+								oninput={resetLfsVerification}
 								bind:value={lfsEndpoint}
 								placeholder="https://lfs.example.com/owner/repository.git/info/lfs"
 							/>
 						</label>
 						{#if lfsSuggestedEndpoint}
-							<div class="text-sm text-[#58645b]">
-								Suggestion (not approved): <code class="break-all">{lfsSuggestedEndpoint}</code>
+							<div class="grid gap-2 rounded-(--control-radius) bg-(--faint) p-3">
+								<p>Suggestion (not approved): <code>{lfsSuggestedEndpoint}</code></p>
 								<button
 									type="button"
-									class="ml-2 rounded-lg border border-[#aeb9ae] px-3 py-1 text-[#214c30]"
-									onclick={() => (lfsEndpoint = lfsSuggestedEndpoint)}>Use suggestion</button
+									disabled={lfsBusy}
+									onclick={() => {
+										resetLfsVerification();
+										lfsEndpoint = lfsSuggestedEndpoint;
+									}}>Use suggestion</button
 								>
 							</div>
 						{/if}
-						<label class="grid gap-1 text-sm font-medium text-[#354238]" for="lfs-origins"
+						<label class="grid gap-1 font-medium" for="lfs-origins"
 							>Object download origins
 							<textarea
 								id="lfs-origins"
-								class="min-h-28 min-w-0 rounded-lg border border-[#aeb9ae] p-3 font-mono text-sm"
+								class="mono py-2"
+								rows="4"
+								disabled={lfsBusy}
+								oninput={resetLfsVerification}
 								bind:value={lfsOrigins}
 								placeholder="https://objects.example.com"
 								aria-describedby="lfs-origins-note"></textarea>
 						</label>
-						<p id="lfs-origins-note" class="-mt-3 text-sm text-[#58645b]">
+						<p id="lfs-origins-note" class="-mt-3">
 							Enter one exact HTTPS origin per line, such as https://objects.example.com:8443. Do
 							not include paths or credentials.
 						</p>
-						<label class="flex items-start gap-2 text-sm text-[#354238]">
-							<input type="checkbox" class="mt-1" bind:checked={lfsAllowInternal} />
+						<label class="flex items-start gap-2">
+							<input
+								type="checkbox"
+								class="mt-1"
+								disabled={lfsBusy}
+								onchange={resetLfsVerification}
+								bind:checked={lfsAllowInternal}
+							/>
 							<span>Allow downloads from internal network addresses</span>
 						</label>
 						{#if lfsAllowInternal}
 							<label
-								class="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+								class="flex items-start gap-2 rounded-(--control-radius) bg-(--gold) p-3 text-(--warn)"
 							>
-								<input type="checkbox" class="mt-1" bind:checked={lfsInternalConfirmation} />
+								<input
+									type="checkbox"
+									class="mt-1"
+									disabled={lfsBusy}
+									bind:checked={lfsInternalConfirmation}
+								/>
 								<span
 									>I independently verified the internal destinations and intend to allow them.</span
 								>
 							</label>
 						{/if}
-						<button
-							class="min-h-11 w-fit rounded-lg bg-[#214c30] px-5 font-semibold text-white disabled:opacity-60"
-							disabled={lfsBusy || (lfsAllowInternal && !lfsInternalConfirmation)}
+						<button disabled={lfsBusy || !project || (lfsAllowInternal && !lfsInternalConfirmation)}
 							>Save LFS settings</button
 						>
 					</form>
