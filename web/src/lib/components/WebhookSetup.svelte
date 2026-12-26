@@ -1,77 +1,91 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import sdk from '#lib/sdk/index.js';
-	let { projectId, provider }: { projectId: string; provider: 'github' | 'gitea' } = $props();
+	import type { WebhookSettings } from '#lib/sdk/repository.js';
+
+	let {
+		projectId,
+		projectName,
+		provider
+	}: { projectId: string; projectName: string; provider: 'github' | 'gitea' } = $props();
 	const uid = $props.id();
 	let providerName = $derived(provider === 'github' ? 'GitHub' : 'Gitea');
-	type Settings = { configured: boolean; url: string };
-	let settings = $state<Settings | null>(null);
-	let secret = $state('');
-	let actionError = $state('');
-	let settingsError = $state('');
-	let busy = $state(false);
+	let settings = $state.raw<WebhookSettings | null>(null);
+	let url = $derived(settings ? new URL(settings.url, window.location.origin).href : '');
 	let loading = $state(true);
-	let copied = $state('');
-	let loadVersion = 0;
+	let failed = $state(false);
+	let busy = $state(false);
+	let actionError = $state('');
+	let secret = $state('');
+	let revealed = $state(false);
+	let feedback = $state('');
+	let retryVersion = 0;
+	let copyVersion = 0;
+	let disposed = false;
 
-	async function load(id: string, version: number) {
+	function receive(value: WebhookSettings | null) {
+		retryVersion++;
+		loading = false;
+		failed = !value;
+		if (value) settings = value;
+	}
+
+	async function retry() {
+		const version = ++retryVersion;
 		loading = true;
-		settingsError = '';
 		try {
-			const outcome = await sdk.webhooks.settings(id, provider);
-			const result: Settings = outcome.data;
-			if (version === loadVersion && id === projectId)
-				settings = { ...result, url: new URL(result.url, window.location.origin).toString() };
-		} catch (cause) {
-			if (version === loadVersion && id === projectId)
-				settingsError = cause instanceof Error ? cause.message : 'Could not load webhook settings.';
-		} finally {
-			if (version === loadVersion && id === projectId) loading = false;
+			const outcome = await sdk.webhooks.settings(projectId, provider);
+			if (version === retryVersion) receive(outcome.data);
+		} catch {
+			if (version === retryVersion) receive(null);
 		}
 	}
 
+	function dismiss() {
+		secret = '';
+		revealed = false;
+		copyVersion++;
+		feedback = '';
+	}
+
 	async function rotate() {
-		if (busy) return;
+		if (!settings || busy || loading || failed) return;
 		if (
-			settings?.configured &&
+			settings.configured &&
 			!window.confirm(
-				`Create a new secret? ${providerName} deliveries signed with the current secret will stop working until you update the webhook.`
+				`Rotate the ${providerName} webhook secret for “${projectName}”? This immediately invalidates the previous secret. Update the webhook in ${providerName} to resume deliveries.`
 			)
 		)
 			return;
 		busy = true;
-		const id = projectId;
-		const version = loadVersion;
-		secret = '';
-		copied = '';
 		actionError = '';
+		dismiss();
 		try {
-			const outcome = await sdk.webhooks.rotate(id, provider);
-			const result: { url: string; secret: string } = outcome.data;
-			if (version !== loadVersion || id !== projectId) return;
-			secret = result.secret;
-			settings = { configured: true, url: new URL(result.url, window.location.origin).toString() };
-		} catch (cause) {
-			if (version === loadVersion && id === projectId)
-				actionError =
-					cause instanceof Error ? cause.message : 'Could not create the webhook secret.';
+			const { data } = await sdk.webhooks.rotate(projectId, provider);
+			if (disposed) return;
+			receive({ configured: true, url: data.url });
+			secret = data.secret;
+		} catch {
+			actionError = 'Could not get a new webhook secret. Check the settings and try again.';
+			if (!disposed) void retry();
 		} finally {
-			if (version === loadVersion && id === projectId) busy = false;
+			busy = false;
 		}
 	}
 
 	async function copy(value: string, label: string) {
+		const version = ++copyVersion;
+		feedback = '';
 		try {
 			await navigator.clipboard.writeText(value);
-			copied = `${label} copied`;
+			if (version === copyVersion) feedback = `${label} copied`;
 		} catch {
-			copied = 'Copy was unavailable';
+			if (version === copyVersion) feedback = 'Copy was unavailable';
 		}
 	}
 
 	onMount(() => {
 		const id = projectId;
-		const version = ++loadVersion;
 		const dispose = sdk.resources.subscribe({
 			identity: { kind: 'webhook_settings', projectId: id },
 			read: async () => {
@@ -82,128 +96,125 @@
 				return { github, gitea };
 			},
 			onValue: (results, cause) => {
-				if (version !== loadVersion || id !== projectId) return;
-				if (cause) {
-					settingsError =
-						cause instanceof Error ? cause.message : 'Could not load webhook settings.';
-					loading = false;
-					return;
-				}
-				const providerResult = results![provider];
-				if (providerResult.status === 'rejected') {
-					settingsError =
-						providerResult.reason instanceof Error
-							? providerResult.reason.message
-							: 'Could not load webhook settings.';
-					loading = false;
-					return;
-				}
-				const result = providerResult.value;
-				settings = { ...result, url: new URL(result.url, window.location.origin).toString() };
-				settingsError = '';
-				loading = false;
+				const result = results?.[provider];
+				receive(!cause && result?.status === 'fulfilled' ? result.value : null);
 			}
 		});
 		return () => {
+			disposed = true;
+			retryVersion++;
 			dispose();
-			loadVersion++;
-			secret = '';
+			dismiss();
 		};
 	});
 </script>
 
-<section
-	class="mt-8 rounded-xl border border-[#e1e6df] bg-white p-5"
-	aria-labelledby={`${uid}-webhook-heading`}
->
-	<h2 id={`${uid}-webhook-heading`} class="m-0 text-xl font-semibold text-[#243528]">
-		{providerName} webhook
-	</h2>
-	<p class="mt-2 text-sm text-[#58645b]">
-		Deployments following a branch can update automatically when {providerName} pushes to it.
-	</p>
-	{#if actionError}<p
-			role="alert"
-			class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-		>
-			{actionError}
-		</p>{/if}
-	{#if settingsError}<p
-			role="alert"
-			class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-		>
-			{settingsError}
-		</p>{/if}
-	{#if settingsError && !settings}
-		<button
-			class="mt-3 rounded-lg border border-[#aeb9ae] px-4 py-2 font-semibold disabled:opacity-60"
-			onclick={() => void load(projectId, ++loadVersion)}
-			disabled={loading}
-		>
-			{loading ? 'Loading settings…' : 'Retry loading settings'}
-		</button>
+<section aria-labelledby={uid}>
+	<header class="flex flex-wrap items-center justify-between gap-2">
+		<h2 id={uid}>{providerName} webhook</h2>
+		{#if settings && !failed}
+			<span class={{ configured: settings.configured }}>
+				{settings.configured ? 'Configured' : 'Not configured'}
+			</span>
+		{/if}
+	</header>
+	{#if loading}
+		<p role="status">Loading webhook settings…</p>
+	{:else if failed}
+		<p role="alert">Could not load {providerName} webhook settings.</p>
+		<button onclick={retry}>Retry loading settings</button>
 	{/if}
-	{#if loading && !settings}<p class="mt-3 text-sm text-[#58645b]" role="status">
-			Loading webhook settings…
-		</p>{/if}
 	{#if settings}
-		<p class="mt-3 text-sm text-[#354238]">
-			{settings.configured
-				? 'A signing secret is set for this project.'
-				: 'No webhook is set up yet.'}
-		</p>
-		<button
-			class="mt-3 min-h-10 rounded-lg bg-[#214c30] px-4 font-semibold text-white disabled:opacity-60"
-			onclick={rotate}
-			disabled={busy || loading}>{settings.configured ? 'Rotate secret' : 'Set up webhook'}</button
-		>
-	{/if}
-	{#if secret && settings}
-		{@const payloadURL = settings.url}
-		<div
-			class="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-4"
-			aria-labelledby={`${uid}-webhook-setup-heading`}
-		>
-			<h3 id={`${uid}-webhook-setup-heading`} class="m-0 font-semibold text-amber-950">
-				Add this webhook in {providerName}
-			</h3>
-			<p class="mt-2 text-sm text-amber-950">
-				Use these settings in the repository’s webhook page. {providerName} will send push events only.
-			</p>
-			<dl class="mt-3 grid gap-3 text-sm">
-				<div>
-					<dt class="font-semibold text-[#354238]">Payload URL</dt>
-					<dd class="mt-1 flex flex-wrap items-center gap-2">
-						<code class="break-all">{payloadURL}</code>
-						<button
-							class="rounded border border-[#aeb9ae] px-2 py-1"
-							onclick={() => copy(payloadURL, 'URL')}>Copy</button
-						>
-					</dd>
-				</div>
-				<div>
-					<dt class="font-semibold text-[#354238]">Content type</dt>
-					<dd class="mt-1"><code>application/json</code></dd>
-				</div>
-				<div>
-					<dt class="font-semibold text-[#354238]">Secret</dt>
-					<dd class="mt-1 flex flex-wrap items-center gap-2">
-						<code class="break-all">{secret}</code>
-						<button
-							class="rounded border border-[#aeb9ae] px-2 py-1"
-							onclick={() => copy(secret, 'Secret')}>Copy</button
-						>
-					</dd>
-				</div>
-			</dl>
-			<p class="mt-3 text-sm font-medium text-amber-950">
-				Copy the secret now. It won’t be shown again.
-			</p>
-			{#if copied}<p role="status" class="mt-2 text-sm text-[#214c30]">{copied}</p>{/if}
-			<button
-				class="mt-3 rounded-lg border border-[#aeb9ae] px-3 py-2 text-sm font-semibold"
-				onclick={() => (secret = '')}>Done</button
+		<div>
+			<h3>Payload URL</h3>
+			<div
+				class="mt-1 flex flex-wrap items-center gap-2 rounded-(--control-radius) bg-(--faint) p-2"
 			>
+				<code class="min-w-0 flex-1 select-all">{url}</code>
+				<button onclick={() => copy(url, 'URL')}>Copy URL</button>
+			</div>
 		</div>
+		<dl class="grid grid-cols-[1fr_auto] gap-2">
+			<dt>Content type</dt>
+			<dd><code>application/json</code></dd>
+			<dt>Events</dt>
+			<dd>Push only</dd>
+		</dl>
+		{#if actionError}<p role="alert">{actionError}</p>{/if}
+		{#if secret}
+			<div class="grid gap-3 rounded-(--control-radius) bg-(--gold) p-3">
+				<h3>Webhook secret</h3>
+				<p class="text-(--warn)">
+					Save this secret in {providerName} now. You can’t retrieve it after selecting Done, leaving
+					settings or refreshing.
+				</p>
+				<code class="select-all">{revealed ? secret : '••••••••••••'}</code>
+				<div class="flex flex-wrap gap-2">
+					<button onclick={() => (revealed = !revealed)}>
+						{revealed ? 'Hide secret' : 'Reveal secret'}
+					</button>
+					<button onclick={() => copy(secret, 'Secret')}>Copy secret</button>
+					<button class="primary" onclick={dismiss}>Done</button>
+				</div>
+			</div>
+		{:else}
+			<button
+				class={{ primary: !settings.configured }}
+				onclick={rotate}
+				disabled={busy || loading || failed}
+			>
+				{busy ? 'Creating secret…' : settings.configured ? 'Rotate secret' : 'Set up webhook'}
+			</button>
+		{/if}
 	{/if}
+	{#if feedback}<p role="status">{feedback}</p>{/if}
 </section>
+
+<style>
+	section {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 16px;
+		font-size: 14px;
+	}
+	h3 {
+		font-weight: 600;
+	}
+	span,
+	dt {
+		color: var(--muted);
+	}
+	span {
+		background: var(--faint);
+		border-radius: 99px;
+		padding: 4px 10px;
+		font-size: 12px;
+		font-weight: 600;
+	}
+	.configured {
+		background: var(--soft);
+		color: var(--accent);
+	}
+	[role='alert'] {
+		color: var(--err);
+	}
+	button {
+		width: fit-content;
+		min-height: 40px;
+		padding-inline: 12px;
+		border-radius: var(--control-radius);
+		border: 1px solid var(--line);
+		background: var(--paper);
+		font-weight: 500;
+	}
+	button:hover:enabled {
+		border-color: var(--accent);
+	}
+	button:disabled {
+		opacity: 0.6;
+	}
+	.primary {
+		background: var(--primary);
+		color: white;
+	}
+</style>

@@ -582,7 +582,7 @@ try {
   await page.getByRole("heading", { name: "Fixture site", exact: true }).waitFor();
   if (!(await page.title()).includes("Fixture site")) throw new Error("project detail lacks its own page title");
   await page.getByRole("heading", { name: "Branches and tags" }).waitFor({ timeout: 30000 });
-  await page.getByRole("region", { name: "GitHub webhook", exact: true }).getByRole("alert").filter({ hasText: "The request could not be completed. Try again." }).waitFor();
+  await page.getByRole("region", { name: "GitHub webhook", exact: true }).getByRole("alert").filter({ hasText: "Could not load GitHub webhook settings." }).waitFor();
   if (await page.getByRole("region", { name: "Gitea webhook", exact: true }).getByRole("alert").count()) {
     throw new Error("a GitHub settings failure incorrectly affected Gitea settings");
   }
@@ -796,22 +796,46 @@ try {
   if (crossOriginGitea !== 403) throw new Error(`cross-origin Gitea rotation returned ${crossOriginGitea}`);
   milestone("configure and rotate Gitea webhook");
   const giteaWebhook = page.getByRole("region", { name: "Gitea webhook", exact: true });
-  await giteaWebhook.getByRole("button", { name: "Set up webhook", exact: true }).click();
-  await giteaWebhook.getByRole("heading", { name: "Add this webhook in Gitea" }).waitFor();
-  const webhookSecret = () => giteaWebhook.locator("dl > div").filter({ has: page.locator("dt", { hasText: /^Secret$/ }) }).locator("code").innerText();
-  const firstGiteaSecret = await webhookSecret();
-  if (!firstGiteaSecret) throw new Error("Gitea setup did not show a signing secret");
+  const hookButton = name => giteaWebhook.getByRole("button", { name, exact: true });
+  await githubWebhook.getByText(`https://${appListen}/webhooks/github/${id}`, { exact: true }).waitFor();
   await giteaWebhook.getByText(`https://${appListen}/webhooks/gitea/${id}`, { exact: true }).waitFor();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: { async writeText(text) {
+      if (window.denyCopy) throw new Error("Clipboard unavailable");
+      window.lastCopy = text;
+    } } });
+  });
+  await hookButton("Copy URL").press("Enter");
+  if (await page.evaluate(() => window.lastCopy) !== `https://${appListen}/webhooks/gitea/${id}`) throw new Error("Wrong webhook URL copied");
+  await hookButton("Set up webhook").press("Enter");
+  async function copyMaskedSecret() {
+    await hookButton("Reveal secret").waitFor();
+    await hookButton("Copy secret").press("Enter");
+    const value = await page.evaluate(() => window.lastCopy);
+    if (!value || value.startsWith("https:") || (await page.content()).includes(value)) throw new Error("Secret not copied securely");
+    return value;
+  }
+  const firstGiteaSecret = await copyMaskedSecret();
+  await githubWebhook.getByRole("button", { name: "Set up webhook" }).waitFor();
+  await page.evaluate(() => window.denyCopy = true);
+  await hookButton("Copy secret").click();
+  await giteaWebhook.getByText(/Copy was unavailable/i).waitFor();
+  await page.evaluate(() => window.denyCopy = false);
+  await page.getByRole("button", { name: "Switch to dark theme" }).press("Enter");
+  await page.setViewportSize({ width: 360, height: 780 });
+  await hookButton("Reveal secret").press("Enter");
+  if (!(await giteaWebhook.innerText()).includes(firstGiteaSecret)) throw new Error("Manual secret copy unavailable");
+  if (await giteaWebhook.evaluate(el => el.scrollWidth > el.clientWidth || el.getBoundingClientRect().right > innerWidth)) throw new Error("Webhook settings overflow on mobile");
+  await hookButton("Hide secret").press("Enter");
+  if ((await page.content()).includes(firstGiteaSecret)) throw new Error("Hidden secret left in document");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
   milestone("synchronize webhook settings in a second dashboard tab");
   const secondTab = await context.newPage();
   let secondTabWebhookReads = 0;
   const secondTabSockets = [];
   await secondTab.routeWebSocket(/\/api\/events$/, route => {
     secondTabSockets.push(route);
-    if (secondTabSockets.length === 1) {
-      void route.close({ code: 1011, reason: "test interrupted connection" });
-      return;
-    }
     route.connectToServer();
   });
   secondTab.on("request", request => {
@@ -822,6 +846,7 @@ try {
   const secondGiteaWebhook = secondTab.getByRole("region", { name: "Gitea webhook", exact: true });
   await secondGiteaWebhook.getByRole("button", { name: "Rotate secret", exact: true }).waitFor();
   const readsBeforeRecovery = secondTabWebhookReads;
+  await secondTabSockets[0].close({ code: 1011, reason: "test interrupted connection" });
   await waitFor(() => secondTabSockets.length > 1, "second-tab WebSocket reconnect after interruption");
   await waitFor(() => secondTabWebhookReads > readsBeforeRecovery, "active settings refresh after reconnect");
   const initialSecondTabReads = secondTabWebhookReads;
@@ -831,26 +856,40 @@ try {
     const body = JSON.stringify({ ref: "refs/heads/browser-unmatched", after: "a".repeat(40), deleted: false });
     return httpsRequestStatus("127.0.0.1", 18440, `/webhooks/gitea/${id}`, "POST", body, { "Content-Type": "application/json", "X-Gitea-Delivery": delivery, "X-Gitea-Event": "push", "X-Gitea-Signature": createHmac("sha256", secret).update(body).digest("hex") });
   }
-  if (await sendGitea(firstGiteaSecret, "browser-gitea-initial") !== 200) throw new Error("initial Gitea secret did not authenticate a push");
+  await hookButton("Done").click();
+  await hookButton("Reveal secret").waitFor({ state: "detached" });
+  let rotationWarning = "";
+  page.once("dialog", dialog => {
+    rotationWarning = dialog.message();
+    return dialog.dismiss();
+  });
+  await hookButton("Rotate secret").press("Enter");
+  if (!rotationWarning.includes("Fixture site") || !rotationWarning.includes("Gitea") || !rotationWarning.includes("invalidates")) throw new Error("Incomplete rotation warning");
+  if (await sendGitea(firstGiteaSecret, "browser-gitea-initial") !== 200) throw new Error("Cancelled rotation changed the Gitea secret");
   page.once("dialog", dialog => dialog.accept());
   await giteaWebhook.getByRole("button", { name: "Rotate secret", exact: true }).click();
-  await waitFor(async () => (await webhookSecret()) !== firstGiteaSecret, "rotated Gitea secret");
+  const rotatedGiteaSecret = await copyMaskedSecret();
   await waitFor(() => secondTabWebhookReads > initialSecondTabReads, "second-tab webhook settings refresh after rotation");
-  const rotatedGiteaSecret = await webhookSecret();
-  if (!rotatedGiteaSecret) throw new Error("Gitea rotation did not show a new secret");
-  if ((await secondTab.locator("body").innerText()).includes(rotatedGiteaSecret)) {
+  if ((await secondTab.content()).includes(rotatedGiteaSecret) || await secondGiteaWebhook.getByRole("button", { name: "Reveal secret" }).count()) {
     throw new Error("webhook rotation secret was exposed in the second tab");
   }
+  const secondGithub = secondTab.getByRole("region", { name: "GitHub webhook", exact: true });
+  await secondGithub.getByRole("button", { name: "Set up webhook" }).click();
+  await secondGithub.getByRole("button", { name: "Reveal secret" }).waitFor();
+  await githubWebhook.getByRole("button", { name: "Rotate secret" }).waitFor();
+  if (await githubWebhook.getByRole("button", { name: "Reveal secret" }).count()) throw new Error("Another tab can reveal GitHub secret");
+  await hookButton("Reveal secret").click();
+  if (!(await giteaWebhook.innerText()).includes(rotatedGiteaSecret)) throw new Error("GitHub update replaced Gitea secret");
   if (await sendGitea(firstGiteaSecret, "browser-gitea-old") !== 401) throw new Error("old Gitea secret still authenticated after rotation");
   if (await sendGitea(rotatedGiteaSecret, "browser-gitea-new") !== 200) throw new Error("rotated Gitea secret did not authenticate a push");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "Fixture site", exact: true }).waitFor();
+  await giteaWebhook.getByRole("button", { name: "Rotate secret", exact: true }).waitFor();
+  if ((await page.content()).includes(rotatedGiteaSecret) || await hookButton("Reveal secret").count()) throw new Error("Gitea secret remained after dashboard reload");
   if (process.env.LIVE_UPDATES_ONLY === "true") {
     console.log("combined-binary live-update browser slice passed: socket recovery, second-tab webhook refresh, and secret isolation");
     throw focusedOutcomesComplete;
   }
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await page.getByRole("heading", { name: "Fixture site", exact: true }).waitFor();
-  await giteaWebhook.getByRole("button", { name: "Rotate secret", exact: true }).waitFor();
-  if ((await page.locator("body").innerText()).includes(rotatedGiteaSecret)) throw new Error("Gitea secret remained after dashboard reload");
   milestone("create branch deployment");
   // A completion event may invalidate the initial read before its response arrives.
   const emptyJobs = { status: 200, contentType: "application/json", body: JSON.stringify({ code: "job.listed", message: "Jobs loaded.", data: [] }) };
