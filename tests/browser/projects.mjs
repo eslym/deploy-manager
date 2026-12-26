@@ -1496,14 +1496,16 @@ try {
   await observer.close();
 
   milestone("failed permanent rollback preserves live files and pause after reload");
-  await page.getByRole("button", { name: "Rollback", exact: true }).click();
-  await history.getByRole("button", { name: `Roll back to ${mainCommit.slice(0, 12)}` }).click();
-  await history.getByRole("radio", { name: /Permanent rollback/ }).check();
-  const [failureRequest] = await Promise.all([
-    page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/rollback`), { timeout: 20000 }),
-    page.getByRole("dialog").getByRole("button", { name: "Confirm permanent rollback", exact: true }).press("Enter")
-  ]);
-  const failedRollbackId = (await failureRequest.json()).data.jobId;
+  // The UI confirmation was exercised above. Queue against the offline fixture
+  // independently so the reload must recover the failed job without local state.
+  const failedRollbackId = await page.evaluate(async ({ deploymentID, mainCommit }) => {
+    const response = await fetch(`/api/deployments/${deploymentID}/rollback`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ commit: mainCommit, permanent: true })
+    });
+    if (response.status !== 202) throw new Error(`rollback request returned ${response.status}`);
+    return (await response.json()).data.jobId;
+  }, { deploymentID, mainCommit });
   await waitFor(async () => {
     const jobs = await page.evaluate(async id => (await (await fetch(`/api/deployments/${id}/jobs`)).json()).data, deploymentID);
     return jobs[0]?.id === failedRollbackId && jobs[0].status === "failed";
@@ -1513,7 +1515,7 @@ try {
   await liveRelease.getByText(mainCommit).waitFor();
   await latestJob.getByText("Failed", { exact: true }).waitFor();
   await latestJob.getByRole("button", { name: "View log" }).click();
-  await latestJob.locator("pre").getByText(/current live files were kept/i).waitFor();
+  await latestJob.locator("pre").filter({ hasText: /current live files were kept/i }).waitFor();
 
   milestone("create SSH key, approve host, create SSH project");
   await page.getByRole("link", { name: "Repository keys", exact: true }).click();
