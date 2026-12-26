@@ -2313,7 +2313,11 @@ try {
   await page.getByRole("button", { name: "Delete deployment", exact: true }).click();
   const deploymentDelete = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${sshDeployment.body.id}/delete`));
   await page.getByRole("dialog").getByRole("button", { name: "Delete deployment", exact: true }).click();
-  if ((await deploymentDelete).status() !== 200) throw new Error("confirmed deployment deletion did not finish");
+  const deletedDeployment = await deploymentDelete;
+  if (deletedDeployment.status() !== 200) {
+    const code = await deletedDeployment.json().then(body => body.code).catch(() => null);
+    throw new Error(`confirmed deployment deletion returned ${deletedDeployment.status()} (${code ?? "no outcome code"})`);
+  }
   await page.waitForURL(`**/dashboard/projects/${sshProject.id}`);
   await waitFor(async () => { try { await stat(movedPath); return false; } catch (error) { if (error.code === "ENOENT") return true; throw error; } }, "deleted moved publication files");
   if ((await readFile(join(occupiedPath, "keep.txt"), "utf8")) !== "not owned by deployment\n") throw new Error("deleting the moved deployment touched an unrelated occupied folder");
