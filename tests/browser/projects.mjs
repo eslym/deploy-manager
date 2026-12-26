@@ -1695,8 +1695,8 @@ try {
   await page.waitForURL(`**/dashboard/projects/${sshProject.id}`);
   await page.getByText(/Projects with deployments cannot be deleted/).waitFor();
   if (await page.getByRole("button", { name: "Delete project", disabled: false }).count()) throw new Error("project deletion was offered while a deployment existed");
-  const blockedStatus = await page.evaluate(async id => (await fetch(`/api/projects/${id}/delete`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, sshProject.id);
-  if (blockedStatus !== 409) throw new Error("project deletion was not blocked while a deployment existed");
+  const blockedStatus = await page.evaluate(async id => (await fetch(`/api/projects/${id}/delete`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm: true }) })).status, sshProject.id);
+  if (blockedStatus !== 409) throw new Error(`expected a deployment blocker, got ${blockedStatus}`);
   if (!(await page.evaluate(async id => (await (await fetch("/api/projects")).json()).data.some(project => project.id === id), sshProject.id))) throw new Error("blocked project deletion removed the project");
   await page.getByRole("link", { name: "SSH published site", exact: true }).click();
   await page.waitForURL(`**/dashboard/projects/${sshProject.id}/deployments/${sshDeployment.body.id}`);
