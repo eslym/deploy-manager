@@ -250,7 +250,7 @@ async function assertActivity(page, projectId, deploymentId, job) {
   await page.waitForURL(`**/dashboard/projects/${projectId}/deployments/${deploymentId}`);
 }
 
-async function reviewChange(opener, expected) {
+async function reviewChange(opener, expected, prepare) {
   const page = opener.page();
   const dialog = page.getByRole("dialog");
   const viewport = page.viewportSize();
@@ -260,13 +260,15 @@ async function reviewChange(opener, expected) {
     if (await toggle.isVisible()) await toggle.press("Enter");
     for (const width of [360, 1280]) {
       await page.setViewportSize({ width, height: 740 });
+      await prepare?.();
       await opener.press("Enter");
       await dialog.waitFor({ timeout: 3000 });
       const cancel = dialog.getByRole("button", { name: "Cancel" });
       if (!await cancel.evaluate(node => node === document.activeElement)) throw new Error("Cancel did not receive initial focus");
       await assertModalDialog(dialog);
       const text = await dialog.innerText();
-      if (!expected.every(part => text.includes(part))) throw new Error("Incomplete confirmation");
+      const missing = expected.filter(part => !text.includes(part));
+      if (missing.length) throw new Error(`Confirmation at ${width}, ${theme} missing ${JSON.stringify(missing)}`);
       if (await dialog.evaluate((node, theme) => node.scrollWidth > node.clientWidth || getComputedStyle(node).colorScheme !== theme, theme)) throw new Error(`Confirmation layout or theme at ${width}, ${theme}`);
       if (width === 360) await page.keyboard.press("Escape");
       else await cancel.click();
@@ -912,12 +914,16 @@ try {
   const saveLfs = page.getByRole("button", { name: "Save LFS settings" });
   const longServer = `${fixtureURL}/${"long-path".repeat(30)}/info/lfs`;
   const longOrigin = `https://${"objects.".repeat(16)}example.org`;
-  await page.getByLabel("LFS server URL").fill(longServer);
-  await page.getByLabel("Object download origins").fill(`${fixtureOrigin}\n${longOrigin}`);
-  await verifiedInternal.check();
-  await reviewChange(saveLfs, ["Fixture site", longServer, longOrigin, "Allowed", "independently verified"]);
+  const allowInternal = page.getByLabel("Allow downloads from internal network addresses");
+  await reviewChange(saveLfs, ["Fixture site", longServer, longOrigin, "Allowed", "independently verified"], async () => {
+    await page.getByLabel("LFS server URL").fill(longServer);
+    await page.getByLabel("Object download origins").fill(`${fixtureOrigin}\n${longOrigin}`);
+    await allowInternal.check();
+    await verifiedInternal.check();
+  });
   await page.getByLabel("LFS server URL").fill(`${fixtureURL}/info/lfs`);
   await page.getByLabel("Object download origins").fill(fixtureOrigin);
+  await allowInternal.check();
   await verifiedInternal.check();
   if (await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/lfs`)).json()).data.settings.endpoint, id)) throw new Error("dismissing LFS approval saved the endpoint");
   await confirmChange(saveLfs, "Save LFS settings");
