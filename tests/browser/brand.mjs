@@ -21,12 +21,13 @@ export async function checkBrand(page) {
 }
 
 export async function checkFavicons(page) {
-  await page.evaluate(async () => {
-    const icon = ext => document.querySelector(`link[rel=icon][href="/favicon.${ext}"]`).href;
+  const response = await page.request.get(new URL("/favicon.ico", page.url()).href);
+  if (!response.ok()) throw new Error(`ICO returned ${response.status()}`);
+  await page.evaluate(async bytes => {
     const svg = new Image();
-    svg.src = icon("svg");
+    svg.src = "/favicon.svg";
     await svg.decode();
-    const ico = new DataView(await (await fetch(icon("ico"))).arrayBuffer());
+    const ico = new DataView(Uint8Array.from(bytes).buffer);
     const word = offset => ico.getUint16(offset, true);
     if (word(2) !== 1 || word(4) !== 3) throw new Error("Expected a three-frame ICO");
     for (const [i, size] of [16, 32, 48].entries()) {
@@ -50,5 +51,5 @@ export async function checkFavicons(page) {
           throw new Error(`${size}px ICO differs from SVG at pixel ${Math.floor(j / 4)}`);
       }
     }
-  });
+  }, Array.from(await response.body()));
 }
