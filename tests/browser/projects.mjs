@@ -1272,7 +1272,6 @@ try {
   const latestAttempt = page.getByRole("region", { name: "Latest attempt", exact: true });
   await liveRelease.getByText("Live", { exact: true }).waitFor();
   await liveRelease.getByText(completedOutcome.job.commit).waitFor();
-  await assertDashboardAlignment(page.context());
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "Production site", exact: true }).waitFor();
   await page.getByRole("link", { name: "Fixture site", exact: true }).click();
@@ -1604,6 +1603,8 @@ try {
   if (resumed.status() !== 202 || resumeBody.automationPaused !== false || !resumeBody.jobId || resumeBody.status !== "queued") throw new Error("Resume did not enable automation and queue deployment");
   await productionCard.getByText("Automatic deployment enabled", { exact: true }).waitFor();
 
+  // Keep the reload matrix out of the live-update handshake burst above.
+  await assertDashboardAlignment(page.context());
   if (process.env.LIFECYCLE_OUTCOMES_ONLY === "true") {
     milestone("move and delete the lifecycle deployment");
     const movedPath = join(publicationRootResponse.body.data.publicationRoot, "lifecycle-moved");
