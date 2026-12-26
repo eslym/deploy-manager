@@ -99,4 +99,5 @@ the table below identifies the currently selected versions.
 | `esm-env` | `1.2.2` | SPA attribution set | MIT | [LICENSE](licenses/frontend/esm-env@1.2.2/LICENSE) |
 | `tailwindcss` | `4.3.5` | SPA attribution set | MIT | [LICENSE](licenses/frontend/tailwindcss@4.3.5/LICENSE) |
 | `vite` | `8.3.8` | SPA attribution set | MIT | [LICENSE.md](licenses/frontend/vite@8.3.8/LICENSE.md) |
+| `@lucide/svelte` | `1.94.0` | SPA attribution set | ISC | [LICENSE](licenses/frontend/@lucide/svelte@1.94.0/LICENSE) |
 | `Go` | `go1.26.12` | Go runtime/toolchain | BSD-3-Clause | [LICENSE](licenses/toolchain/Go@go1.26.12/LICENSE), [PATENTS](licenses/toolchain/Go@go1.26.12/PATENTS) |
