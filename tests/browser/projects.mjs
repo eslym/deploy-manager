@@ -120,6 +120,16 @@ async function assertProjectSections(page) {
     Overview: page.getByRole("heading", { name: "Branches and tags" })
   };
   const viewport = page.viewportSize();
+  // Start from a fresh document, not the router state from the last selection.
+  const project = new URL(page.url());
+  project.search = "";
+  for (const [name, panel] of Object.entries(panels)) {
+    const url = new URL(project);
+    if (name !== "Overview") url.searchParams.set("tab", name.toLowerCase());
+    await page.goto(url.href, { waitUntil: "domcontentloaded" });
+    await currentSection(page, name);
+    await panel.waitFor();
+  }
   for (const theme of ["dark", "light"]) {
     await page.getByRole("button", { name: `Switch to ${theme} theme` }).press("Enter");
     for (const width of [1280, 360]) {
@@ -131,6 +141,18 @@ async function assertProjectSections(page) {
       for (const [name, panel] of Object.entries(panels)) {
         await projectSection(page, name);
         await panel.waitFor();
+        const active = sectionLink(page, name);
+        const distinct = await active.evaluate(link => {
+          const style = node => {
+            const css = getComputedStyle(node);
+            return [css.color, css.backgroundColor, css.borderBottomColor, css.fontWeight, css.boxShadow].join("/");
+          };
+          const rect = link.getBoundingClientRect();
+          const links = [...link.closest("nav").querySelectorAll("a")];
+          return rect.left >= 0 && rect.right <= innerWidth &&
+            links.every(other => other === link || (!other.hasAttribute("aria-current") && style(other) !== style(link)));
+        });
+        if (!distinct) throw new Error(`${name} not visibly selected at ${width}px in ${theme} theme`);
         await page.getByRole("heading", { name: "Fixture site", exact: true }).waitFor();
         for (const other of Object.values(panels)) {
           if (other !== panel && await other.isVisible()) throw new Error(`Another section is visible in ${name}`);
@@ -322,6 +344,19 @@ async function reviewChange(opener, expected, prepare) {
 async function confirmChange(opener, name) {
   await opener.press("Enter");
   await opener.page().getByRole("dialog").getByRole("button", { name, exact: true }).press("Enter");
+}
+
+async function interruptChange(opener, name, path, message) {
+  const page = opener.page();
+  const interrupt = route => route.request().method() === "POST" ? route.abort() : route.continue();
+  await page.route(`**${path}`, interrupt);
+  try {
+    await confirmChange(opener, name);
+    await page.getByRole("alert").filter({ hasText: message }).waitFor();
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
+  } finally {
+    await page.unroute(`**${path}`, interrupt);
+  }
 }
 
 async function assertModalDialog(dialog) {
@@ -631,6 +666,11 @@ try {
   context.setDefaultNavigationTimeout(15000);
   const page = await context.newPage();
   const pageErrors = [];
+  // Playwright otherwise silently dismisses unexpected browser prompts.
+  context.on("dialog", async dialog => {
+    pageErrors.push(`Unexpected native ${dialog.type()} during ${currentStep}`);
+    await dialog.dismiss();
+  });
   const dashboardSockets = [];
   const dashboardSocketStatus = [];
   page.on("websocket", socket => {
@@ -1012,6 +1052,11 @@ try {
   await allowInternal.check();
   await verifiedInternal.check();
   if (await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/lfs`)).json()).data.settings.endpoint, id)) throw new Error("dismissing LFS approval saved the endpoint");
+  await interruptChange(saveLfs, "Save LFS settings", `/api/projects/${id}/lfs`, "The request could not be completed");
+  if (await page.getByLabel("LFS server URL").inputValue() !== `${fixtureURL}/info/lfs` ||
+      await page.getByLabel("Object download origins").inputValue() !== fixtureOrigin) {
+    throw new Error("Interrupted save discarded LFS destinations");
+  }
   await confirmChange(saveLfs, "Save LFS settings");
   await page.getByText("LFS settings saved.").waitFor();
   const configuredLfsSettings = await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/lfs`)).json()).data, id);
@@ -1255,6 +1300,8 @@ try {
   await hookButton("Reveal secret").waitFor({ state: "detached" });
   await reviewChange(hookButton("Rotate secret"), webhookWarning);
   if (await sendGitea(firstGiteaSecret, "browser-gitea-initial") !== 200) throw new Error("Cancelled rotation changed the Gitea secret");
+  await interruptChange(hookButton("Rotate secret"), "Rotate secret", giteaSettingsPath, "Could not get a new webhook secret");
+  if (await hookButton("Reveal secret").count()) throw new Error("Interrupted rotation exposed a secret");
   await confirmChange(hookButton("Rotate secret"), "Rotate secret");
   const rotatedGiteaSecret = await copyMaskedSecret();
   await waitFor(() => secondTabWebhookReads > initialSecondTabReads, "second-tab webhook settings refresh after rotation");
