@@ -1916,31 +1916,42 @@ try {
     }
   }
   milestone("project history across deployment destinations");
-  await page.route("**/api/activity?*", route => route.fulfill({ status: 503, body: "PRIVATE_HISTORY_ERROR" }), { times: 1 });
-  await projectSection(page, "History");
-  const retryHistory = page.getByRole("button", { name: "Retry", exact: true });
-  await retryHistory.waitFor();
-  if ((await page.getByRole("main").innerText()).includes("PRIVATE_HISTORY_ERROR")) throw new Error("History disclosed a server error");
-  await retryHistory.press("Enter");
-  const projectHistory = page.getByRole("list", { name: "Activity" });
-  for (const [name, destination, commit] of [["Tag release", tagDeployment.id, featureCommit], ["Production site", deploymentID, mainCommit]]) {
-    const link = projectHistory.getByRole("link", { name }).first();
-    if (await link.getAttribute("href") !== `/dashboard/projects/${id}/deployments/${destination}`) throw new Error(`History lost the destination for ${name}`);
-    const entry = await projectHistory.getByRole("listitem").filter({ hasText: name }).first().innerText();
-    if (!entry.includes("Job commit:") || !entry.includes(`Live commit: ${commit}`)) throw new Error(`History lost the job or live release for ${name}`);
+  for (const theme of ["dark", "light"]) {
+    if (theme === "light") await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
+    for (const width of [1280, 360]) {
+      await page.setViewportSize({ width, height: 800 });
+      if (await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme) !== theme)
+        throw new Error(`Wrong History theme at ${width}px`);
+      await checkPopulatedHistory();
+    }
   }
-  await projectHistory.getByRole("button", { name: "View log" }).first().press("Enter");
-  await projectHistory.locator("pre").waitFor();
-  await page.setViewportSize({ width: 360, height: 800 });
-  await assertFitsViewport(page, "Project job log");
   await page.setViewportSize({ width: 1280, height: 900 });
-  await projectHistory.getByRole("link", { name: "Production site" }).first().press("Enter");
-  await page.waitForURL(`**/dashboard/projects/${id}/deployments/${deploymentID}`);
-  await page.goBack();
-  await currentSection(page, "History");
-  await projectSection(page, "Overview");
+  async function checkPopulatedHistory() {
+    await page.route("**/api/activity?*", route => route.fulfill({ status: 503, body: "PRIVATE_HISTORY_ERROR" }), { times: 1 });
+    await projectSection(page, "History");
+    const retryHistory = page.getByRole("button", { name: "Retry", exact: true });
+    await retryHistory.waitFor();
+    await assertFitsViewport(page, "History failure");
+    if ((await page.getByRole("main").innerText()).includes("PRIVATE_HISTORY_ERROR")) throw new Error("History disclosed a server error");
+    await retryHistory.press("Enter");
+    const projectHistory = page.getByRole("list", { name: "Activity" });
+    for (const [name, destination, commit] of [["Tag release", tagDeployment.id, featureCommit], ["Production site", deploymentID, mainCommit]]) {
+      const link = projectHistory.getByRole("link", { name }).first();
+      if (await link.getAttribute("href") !== `/dashboard/projects/${id}/deployments/${destination}`) throw new Error(`History lost the destination for ${name}`);
+      const entry = await projectHistory.getByRole("listitem").filter({ hasText: name }).first().innerText();
+      if (!entry.includes("Job commit:") || !entry.includes(`Live commit: ${commit}`)) throw new Error(`History lost the job or live release for ${name}`);
+    }
+    await projectHistory.getByRole("button", { name: "View log" }).first().press("Enter");
+    await projectHistory.locator("pre").waitFor();
+    await assertFitsViewport(page, "Project job log");
+    await projectHistory.getByRole("link", { name: "Production site" }).first().press("Enter");
+    await page.waitForURL(`**/dashboard/projects/${id}/deployments/${deploymentID}`);
+    await page.goBack();
+    await currentSection(page, "History");
+    await projectHistory.waitFor();
+    await projectSection(page, "Overview");
+  }
   await assertProjectLayout(page);
-  await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
   milestone("refresh success and failure retention");
   const refreshButton = page.getByRole("button", { name: "Refresh branches and tags", exact: true });
   const refreshResponse = page.waitForResponse(response => response.url().endsWith(`/api/projects/${id}/refresh`));

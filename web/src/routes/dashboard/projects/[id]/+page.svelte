@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { BrowserSDKError, sdk, serverErrorCode } from '#lib/sdk/index.js';
 	import { formatBytes } from '#lib/format-bytes.js';
+	import { projectSections as sections } from '#lib/project-sections.js';
 	import { onDestroy, tick } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { afterNavigate, goto } from '$app/navigation';
@@ -93,7 +94,6 @@
 	let actionController: AbortController | undefined;
 	let resourceDisposers: Array<() => void> = [];
 	let selected = $derived(page.params.id ?? '');
-	const sections = ['Overview', 'History', 'Webhooks', 'Settings'] as const;
 	let section = $derived(
 		sections.find((name) => name.toLowerCase() === page.url.searchParams.get('tab')) ?? 'Overview'
 	);

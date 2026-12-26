@@ -8,6 +8,7 @@
 	import { ChevronRight } from '@lucide/svelte';
 	import { targetIcons } from '#lib/target-icons.js';
 	import type { Deployment } from '#lib/sdk/deployments.js';
+	import type { ProjectSection } from '#lib/project-sections.js';
 	import LatestJob from './LatestJob.svelte';
 
 	import { formatRefsError, targetInput, type Ref } from '#lib/deployment-target.js';
@@ -17,7 +18,11 @@
 		projectId,
 		onCount,
 		section
-	}: { projectId: string; onCount: (count: number | null) => void; section: string } = $props();
+	}: {
+		projectId: string;
+		onCount: (count: number | null) => void;
+		section: ProjectSection;
+	} = $props();
 	let listError = $state('');
 	let refs = $state.raw<Ref[]>([]);
 	let refsLoaded = $state(false);

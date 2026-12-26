@@ -425,7 +425,7 @@
 				<p>No projects use this repository key.</p>
 			{:else if !projects.length}
 				<div class="surface grid justify-items-center gap-4 px-4 py-10 text-center">
-					<FolderGit2 size={28} class="text-(--accent)" />
+					<FolderGit2 size={20} class="text-(--accent)" />
 					<h3 class="text-lg font-semibold">No projects yet.</h3>
 					<button class="primary-action gap-2" aria-haspopup="dialog" onclick={openCreator}
 						><Plus size={17} />Add your first project</button
@@ -518,7 +518,7 @@
 	{/snippet}
 	{#snippet projectForm()}
 		<h2 id="creator-title" class="flex items-center gap-2">
-			<FolderGit2 size={21} class="text-(--accent)" />Add project
+			<FolderGit2 size={20} class="text-(--accent)" />Add project
 		</h2>
 		<p class="mt-1 text-(--muted)">
 			Clone the repository now. Add a deployment later to publish it.

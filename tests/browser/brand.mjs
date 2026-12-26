@@ -1,23 +1,49 @@
+// Independent stroke-free dashboard reference, not the application's live favicon.
+const dashboardMark = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">
+  <path fill="#135c49" d="M1 23 5.12 20.82 18 27.97 30.88 20.82 35 23 18 33Z"/>
+  <path fill="#38a780" d="M1.75 17 5.4 14.97 18 21.97 30.6 14.97 34.25 17 18 26.03Z"/>
+  <path fill="#16684e" d="M1.75 11 18 1.97 34.25 11 18 20.03Z"/>
+</svg>`;
+
 export async function checkBrand(page) {
   const mark = page.getByText("Deploy Manager", { exact: true }).locator('img[alt=""]');
   await mark.waitFor({ state: "visible" });
-  await mark.evaluate(async image => {
+  const dashboard = new URL(page.url()).pathname.startsWith("/dashboard");
+  const narrow = page.viewportSize().width === 320;
+  // The dashboard compacts its lockup on mobile; standalone cards stay fixed.
+  const [size, gap] = dashboard ? (narrow ? [29, 6] : [34, 10]) : [32, 12];
+  const clip = await mark.evaluate(async (image, { size, gap }) => {
     await image.decode();
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = 360;
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(image, 0, 0, 360, 360);
-    // Sample the dashboard's centreline in 36-unit viewBox coordinates.
-    for (const [y, rgba] of [
-      [10, [22, 104, 78, 255]], [21, [0, 0, 0, 0]],
-      [24, [56, 167, 128, 255]], [27, [0, 0, 0, 0]],
-      [30, [19, 92, 73, 255]],
-    ]) {
-      const pixel = ctx.getImageData(180, y * 10, 1, 1).data;
-      if (pixel.some((value, i) => value !== rgba[i]))
-        throw new Error(`Unexpected brand color at y=${y}: ${pixel}`);
-    }
-  });
+    await document.fonts.ready;
+    const rect = image.getBoundingClientRect();
+    const text = document.createRange();
+    text.selectNodeContents([...image.parentNode.childNodes].find(node => node.textContent.includes("Deploy Manager")));
+    const spacing = text.getBoundingClientRect().left - rect.right;
+    if (rect.width !== size || rect.height !== size || Math.abs(spacing - gap) > 1)
+      throw new Error(`Unexpected mark ${rect.width}×${rect.height}, gap ${spacing}px`);
+    return { x: Math.floor(rect.x + scrollX) - 3, y: Math.floor(rect.y + scrollY) - 3, width: size + 7, height: size + 7 };
+  }, { size, gap });
+  // Compare every painted pixel, including CSS outlines outside the image box,
+  // against the reference on the same themed background at the same scale.
+  const actual = await page.screenshot({ clip });
+  const url = new URL("/test-dashboard-mark.svg", page.url()).href;
+  await page.route(url, route => route.fulfill({ contentType: "image/svg+xml", body: dashboardMark }), { times: 1 });
+  const original = await mark.elementHandle();
+  const reference = await original.evaluateHandle(async (image, { url, size }) => {
+    const clean = new Image(size, size);
+    clean.src = url;
+    await clean.decode();
+    clean.style.all = "initial";
+    clean.style.width = clean.style.height = `${size}px`;
+    image.replaceWith(clean);
+    return clean;
+  }, { url, size });
+  try {
+    if (!actual.equals(await page.screenshot({ clip })))
+      throw new Error(`Rendered brand differs from dashboard artwork at ${page.viewportSize().width}px`);
+  } finally {
+    await reference.evaluate((clean, image) => clean.replaceWith(image), original);
+  }
 }
 
 export async function checkFavicons(page) {
