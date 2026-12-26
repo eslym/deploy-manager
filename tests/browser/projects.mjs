@@ -400,6 +400,22 @@ try {
   await page.getByText(/You’re signed in/).waitFor({ timeout: 30000 });
   await page.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: "Projects", exact: true }).click();
   await page.waitForURL("**/dashboard/projects");
+  await page.getByText("No projects yet.", { exact: true }).waitFor();
+  const loadingProjects = page.getByText("Loading projects…");
+  let checkedLoading = false;
+  await page.route("**/api/projects", async route => {
+    if (!checkedLoading) await loadingProjects.waitFor({ timeout: 5000 });
+    checkedLoading = true;
+    await route.fulfill({ status: 500, contentType: "text/plain", body: "PRIVATE_PROJECT_ERROR" });
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByRole("alert").filter({ hasText: "Project list could not be refreshed" }).waitFor();
+  if ((await page.getByRole("main").innerText()).includes("PRIVATE_PROJECT_ERROR")) throw new Error("Project list disclosed server error");
+  await page.unroute("**/api/projects");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await page.getByText("No projects yet.", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Add project", exact: true }).first().press("Enter");
+  if (!await page.getByLabel("Project name").evaluate(input => input === document.activeElement)) throw new Error("Add project did not focus the form");
   milestone("approve SSH host while adding a repository");
   await page.route("**/api/repository-keys", route => route.fulfill({
     status: 200,
@@ -1344,6 +1360,35 @@ try {
     return jobs[0]?.status === "succeeded" && (await stat(tagPath)).ino !== tagIdentity;
   }, "dashboard Hard re-deploy to recreate the tag publication");
 
+  milestone("search mixed project destinations in grid and list views");
+  const overview = await page.context().newPage();
+  await overview.goto(`https://${appListen}/dashboard/projects`);
+  const query = overview.getByRole("searchbox", { name: "Search projects" });
+  await query.waitFor({ timeout: 5000 });
+  await overview.keyboard.press("/");
+  await overview.keyboard.type("main/");
+  if (await query.inputValue() !== "main/") throw new Error("Project search shortcut failed");
+  await overview.keyboard.press("Backspace");
+  const filter = overview.getByLabel("Filter by status");
+  await filter.selectOption({ label: "Live" });
+  const destination = overview.getByRole("link", { name: "Production site", exact: true });
+  await destination.waitFor();
+  await overview.getByRole("button", { name: "List view" }).press("Enter");
+  await overview.setViewportSize({ width: 360, height: 800 });
+  await overview.getByRole("button", { name: "Switch to dark theme" }).click();
+  await filter.selectOption({ label: "Paused" });
+  await overview.getByText("No matching projects").waitFor();
+  await overview.getByRole("button", { name: "Clear filters" }).click();
+  await destination.waitFor();
+  if (await overview.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error("Projects overflowed on mobile");
+  await overview.getByRole("button", { name: "Switch to light theme" }).click();
+  await overview.getByRole("link", { name: "Tag release", exact: true }).press("Enter");
+  await overview.waitForURL(`**/dashboard/projects/${id}/deployments/${tagDeployment.id}`);
+  await overview.goto(`https://${appListen}/dashboard/projects`);
+  await destination.waitFor();
+  await filter.selectOption({ label: "Failed" });
+  await overview.getByText("No matching projects").waitFor();
+
   await page.getByRole("link", { name: "Fixture site", exact: true }).click();
   await page.waitForURL(`**/dashboard/projects/${id}`);
   await page.getByRole("button", { name: "Switch to dark theme" }).press("Enter");
@@ -1432,6 +1477,11 @@ try {
   await confirmPublication(page, publishedPath, /branch/i);
   await latestAttempt.getByText("Failed", { exact: true }).waitFor();
   await liveRelease.getByText(mainCommit).waitFor();
+  await destination.waitFor();
+  await overview.getByText(new RegExp(mainCommit.slice(0, 7))).first().waitFor();
+  await filter.selectOption({ label: "Live" });
+  await destination.waitFor();
+  await overview.close();
   if (await observedAttempt.getByText("Failed", { exact: true }).count()) throw new Error("observer did not miss the failed attempt");
   const disconnectedCount = connections.length;
   dropEvents = false;
