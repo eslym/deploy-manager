@@ -514,12 +514,13 @@ async function assertPostApprovalCreateFailure(page, origin, hostChanges = false
   });
   try {
     await page.goto(`${origin}/dashboard/projects`, { waitUntil: "domcontentloaded" });
-    await page.getByLabel("Project name").fill("Approved host project");
-    await page.getByLabel("Repository URL").fill(url);
-    await page.getByLabel("SSH key").selectOption("fixture-key");
     if (hostChanges) await withMobileDark(page, verifyHost);
     else await verifyHost();
     async function verifyHost() {
+      await page.getByRole("button", { name: "Add project", exact: true }).first().press("Enter");
+      await page.getByLabel("Project name").fill("Approved host project");
+      await page.getByLabel("Repository URL").fill(url);
+      await page.getByLabel("SSH key").selectOption("fixture-key");
       await page.getByRole("button", { name: "Add repository" }).press("Enter");
       const verification = page.getByRole("dialog", { name: "Verify this SSH host" });
       for (const value of [host, "2222", fingerprint]) await verification.getByText(value, { exact: true }).waitFor();
@@ -531,8 +532,8 @@ async function assertPostApprovalCreateFailure(page, origin, hostChanges = false
         if (approvals !== 1 || creations !== 2) throw new Error("changed host was approved or repository retried before reviewing its new fingerprint");
         await page.getByRole("dialog").getByRole("button", { name: /Approve/ }).click();
       } else {
-        await page.getByRole("dialog").waitFor({ state: "detached" });
-        const failure = await page.getByRole("alert").innerText();
+        await verification.waitFor({ state: "detached" });
+        const failure = await page.getByRole("dialog", { name: "Add project" }).getByRole("alert").innerText();
         if (failure !== "Repository authentication failed.") throw new Error(`successful host approval masked the repository failure: ${failure}`);
         await page.waitForFunction(() => document.activeElement?.id === "add-repository-button");
         if (approvals !== 1 || creations !== 2) throw new Error("unexpected request sequence after approved-host repository failure");
@@ -667,7 +668,10 @@ try {
   await page.unroute("**/api/projects");
   await page.getByRole("button", { name: "Try again" }).click();
   await page.getByText("No projects yet.", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "Add project", exact: true }).first().press("Enter");
+  const addProject = page.getByRole("button", { name: "Add project", exact: true }).first();
+  const creation = page.getByRole("dialog", { name: "Add project", exact: true });
+  await addProject.press("Enter");
+  await creation.waitFor({ timeout: 2500 });
   if (!await page.getByLabel("Project name").evaluate(input => input === document.activeElement)) throw new Error("Add project did not focus the form");
   milestone("reject HTTPS credentials without sending or redisplaying them");
   const repository = page.getByLabel("Repository URL");
@@ -686,10 +690,23 @@ try {
   await repository.fill("ssh://git@other.example:2222/team/site.git");
   await page.getByRole("link", { name: "Manage repository keys" }).waitFor();
   if (!await page.getByLabel("SSH key").isDisabled() || !await page.getByRole("button", { name: "Add repository" }).isDisabled()) throw new Error("SSH clone available without a repository key");
-  for (const [width, theme] of [[360, "dark"], [1280, "light"]]) {
+  await creation.getByRole("button", { name: "Cancel" }).press("Enter");
+  await creation.waitFor({ state: "hidden" });
+  if (!await addProject.evaluate(node => node === document.activeElement)) throw new Error("Cancel did not restore focus to Add project");
+  const emptyAdd = page.getByRole("button", { name: "Add your first project", exact: true });
+  for (const theme of ["dark", "light"]) {
     await page.getByRole("button", { name: `Switch to ${theme} theme` }).press("Enter");
-    await page.setViewportSize({ width, height: 900 });
-    await assertFitsViewport(page, "Creation form");
+    for (const width of [360, 1280]) {
+      await page.setViewportSize({ width, height: width === 360 ? 640 : 900 });
+      await emptyAdd.press("Enter");
+      await creation.waitFor();
+      await repository.fill("git@host.example:owner/site.git");
+      await assertFitsViewport(page, `Creation form (${theme})`, creation);
+      await assertModalDialog(creation);
+      await page.keyboard.press("Escape");
+      await creation.waitFor({ state: "hidden" });
+      if (!await emptyAdd.evaluate(node => node === document.activeElement)) throw new Error("Escape did not restore empty-state focus");
+    }
   }
   milestone("approve SSH host while adding a repository");
   await page.route("**/api/repository-keys", route => route.fulfill({
@@ -698,6 +715,7 @@ try {
     body: JSON.stringify({ code: "repository_key.listed", message: "Repository keys loaded.", data: [{ id: "fixture-key", name: "Fixture key", algorithm: "ed25519", bits: 256, fingerprint: "SHA256:test", publicKey: "ssh-ed25519 test", createdAt: new Date().toISOString(), projectCount: 0 }] })
   }));
   await page.reload({ waitUntil: "domcontentloaded" });
+  await addProject.press("Enter");
   await page.getByLabel("Project name").fill("SSH fixture site");
   await page.getByLabel("Repository URL").fill("git@host.example:owner/site.git");
   await page.getByRole("link", { name: "review SSH host warnings" }).waitFor();
@@ -763,7 +781,7 @@ try {
   });
   const createButton = page.getByRole("button", { name: "Add repository" });
   await createButton.click();
-  const approvalDialog = page.getByRole("dialog");
+  const approvalDialog = page.getByRole("dialog", { name: "Verify this SSH host" });
   await approvalDialog.waitFor();
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
@@ -785,7 +803,7 @@ try {
   await page.getByRole("dialog").getByRole("button", { name: /Approve/ }).click();
   await waitFor(() => Boolean(releaseApprovalFailure), "pending SSH host approval");
   await page.keyboard.press("Escape");
-  if (!(await page.getByRole("dialog").isVisible()) || !(await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).isDisabled())) throw new Error("Escape dismissed host approval during its request");
+  if (!(await approvalDialog.isVisible()) || !(await approvalDialog.getByRole("button", { name: "Cancel" }).isDisabled())) throw new Error("Escape dismissed host approval during its request");
   releaseApprovalFailure();
   await page.getByRole("dialog").getByText("SHA256:replacement-key-fingerprint", { exact: true }).waitFor();
   await page.getByRole("dialog").getByRole("alert").filter({ hasText: /changed|review/i }).waitFor();
@@ -798,6 +816,7 @@ try {
   }
   milestone("dismiss stale host approval when warning disappears");
   await page.goto(`https://${appListen}/dashboard/projects`, { waitUntil: "domcontentloaded" });
+  await addProject.press("Enter");
   await page.getByLabel("Project name").fill("SSH fixture site");
   await page.getByLabel("Repository URL").fill("git@host.example:owner/site.git");
   await page.getByLabel("SSH key").selectOption({ index: 1 });
@@ -807,12 +826,12 @@ try {
   hideWarningAfterApprovalFailure = true;
   warningDisappearsAfterApprovalFailure = false;
   await page.getByRole("button", { name: "Add repository" }).click();
-  const staleApprovalDialog = page.getByRole("dialog");
+  const staleApprovalDialog = approvalDialog;
   await staleApprovalDialog.waitFor();
   if (projectAttempts !== 1) throw new Error("SSH create did not first request the project before showing host approval");
   await staleApprovalDialog.getByRole("button", { name: /Approve/ }).click();
   await page.getByRole("alert").filter({ hasText: /host warning is no longer available/i }).waitFor();
-  if (await page.getByRole("dialog").count()) throw new Error("stale host fingerprint remained approvable after its warning disappeared");
+  if (await staleApprovalDialog.count()) throw new Error("stale host fingerprint remained approvable after its warning disappeared");
   if (approvalAttempts !== 1 || projectAttempts !== 1) throw new Error(`missing-warning recovery retried approval or project creation: projects=${projectAttempts}, approvals=${approvalAttempts}`);
   if (await page.getByLabel("Project name").inputValue() !== "SSH fixture site" || await page.getByLabel("Repository URL").inputValue() !== "git@host.example:owner/site.git") {
     throw new Error("missing-warning recovery cleared the project form");
@@ -831,6 +850,7 @@ try {
   const crossOriginMutation = await httpsRequestStatus("127.0.0.1", 18440, "/api/ssh-hosts/approve", "POST", JSON.stringify({ host: "127.0.0.1", port: 18442, fingerprint: "SHA256:invalid", confirm: true }), { Cookie: `__Host-deploy-manager-session=${sessionCookie}`, Origin: "https://attacker.example", "Content-Type": "application/json" });
   if (crossOriginMutation !== 403) throw new Error(`cross-origin SSH approval returned ${crossOriginMutation}`);
   milestone("create HTTPS project and retry webhook settings");
+  await addProject.press("Enter");
   await page.getByLabel("Project name").fill("Fixture site");
   await page.getByLabel("Repository URL").fill(fixtureURL);
   if (await page.getByLabel("SSH key").count()) throw new Error("HTTPS repository prompted for an SSH key");
@@ -861,6 +881,8 @@ try {
   await repository.press("Enter");
   await page.getByRole("status").filter({ hasText: "Cloning repository" }).waitFor();
   if (!await createButton.isDisabled()) throw new Error("clone submission still enabled during request");
+  await page.keyboard.press("Escape");
+  if (!await creation.isVisible() || !await creation.getByRole("button", { name: "Cancel" }).isDisabled()) throw new Error("Creation can be dismissed while cloning");
   await page.keyboard.press("Enter");
   releaseClone();
   const created = await createResponse;
@@ -871,6 +893,7 @@ try {
   if (createdOutcome.code !== "project.created") throw new Error(`project creation returned ${JSON.stringify(createdOutcome)}`);
   const id = createdOutcome.data.id;
   await page.waitForURL(`**/dashboard/projects/${id}`);
+  await creation.waitFor({ state: "hidden" });
   await page.getByRole("heading", { name: "Fixture site", exact: true }).waitFor();
   if (!(await page.title()).includes("Fixture site")) throw new Error("project detail lacks its own page title");
   await page.getByRole("heading", { name: "Branches and tags" }).waitFor({ timeout: 30000 });
@@ -947,6 +970,12 @@ try {
 
   milestone("ordinary repository LFS settings and stale response protection");
   await page.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: "Projects", exact: true }).click();
+  const searchProjects = page.getByLabel("Search projects");
+  await searchProjects.fill("Fixture");
+  await addProject.press("Enter");
+  await creation.getByRole("button", { name: "Cancel" }).press("Enter");
+  if (await searchProjects.inputValue() !== "Fixture") throw new Error("Cancel cleared project search");
+  await addProject.press("Enter");
   await page.getByLabel("Project name").fill("Ordinary fixture site");
   await page.getByLabel("Repository URL").fill(`${fixtureOrigin}/ordinary.git`);
   const ordinaryCreateResponse = page.waitForResponse(response => response.url().endsWith("/api/projects") && response.request().method() === "POST");
@@ -1957,6 +1986,7 @@ try {
   trace("SSH key create/import/remove complete");
   await page.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: "Projects", exact: true }).click();
   await page.waitForURL("**/dashboard/projects");
+  await addProject.press("Enter");
   await page.getByLabel("Project name").fill("SSH fixture site");
   await page.getByLabel("Repository URL").fill("ssh://git@127.0.0.1:18442/repo.git");
   await page.getByLabel("SSH key").selectOption(sshKeyId);
@@ -1971,6 +2001,7 @@ try {
   };
   page.on("request", countRetries);
   await page.getByRole("dialog", { name: "Verify this SSH host" }).getByRole("button", { name: "Cancel", exact: true }).click();
+  await creation.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("link", { name: "SSH hosts", exact: true }).click();
   await page.waitForURL("**/dashboard/ssh-hosts");
   let failHostRead;
@@ -2053,6 +2084,7 @@ try {
   if (implicitRetries) throw new Error("host approval silently retried project creation");
   await page.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: "Projects", exact: true }).click();
   await page.waitForURL("**/dashboard/projects");
+  await addProject.press("Enter");
   await page.getByLabel("Project name").fill("SSH fixture site");
   await page.getByLabel("Repository URL").fill("ssh://git@127.0.0.1:18442/repo.git");
   await page.getByLabel("SSH key").selectOption(sshKeyId);
