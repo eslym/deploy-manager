@@ -2099,10 +2099,10 @@ try {
   await page.waitForURL(`**/dashboard/projects/${sshProject.id}`);
   const sshRefs = await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/refs`)).json()).data, sshProject.id);
   if (!sshRefs.some(ref => ref.kind === "branch" && ref.name === "main")) throw new Error("approved SSH project did not cache its branch");
-  let failNextRepositoryKeyList = true;
+  // Project detail can also request keys during navigation. Keep the outage
+  // in place until the key list has reported it and the user can retry.
   await page.route("**/api/repository-keys", async route => {
-    if (route.request().method() === "GET" && failNextRepositoryKeyList) {
-      failNextRepositoryKeyList = false;
+    if (route.request().method() === "GET") {
       await route.fulfill({ status: 500, contentType: "text/plain", body: "SENSITIVE KEY LIST FAILURE" });
       return;
     }
