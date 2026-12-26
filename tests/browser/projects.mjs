@@ -596,12 +596,27 @@ try {
   await assertCacheClearFailureFeedback(page, id);
   milestone("configure LFS");
   await page.getByLabel("LFS server URL").waitFor();
+  await page.getByText(/all deployments.*does not publish/i).waitFor();
   const initialLfsSettings = await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/lfs`)).json()).data, id);
   if (!Array.isArray(initialLfsSettings.settings.objectOrigins) || initialLfsSettings.settings.objectOrigins.length !== 0) throw new Error(`unconfigured LFS settings had an inconsistent shape: ${JSON.stringify(initialLfsSettings)}`);
   await page.getByLabel("LFS server URL").fill(`${fixtureURL}/info/lfs`);
   await page.getByLabel("Object download origins").fill(fixtureOrigin);
   await page.getByLabel("Allow downloads from internal network addresses").check();
   await page.getByLabel("I independently verified the internal destinations and intend to allow them.").check();
+  await page.getByLabel("Object download origins").fill(`${fixtureOrigin}\nhttps://other.example`);
+  const verifiedInternal = page.getByLabel("I independently verified the internal destinations and intend to allow them.");
+  if (await verifiedInternal.isChecked()) throw new Error("new LFS destinations inherited a prior verification");
+  await page.getByLabel("Object download origins").fill(fixtureOrigin);
+  await verifiedInternal.press("Space");
+  const reviewLfs = page.waitForEvent("dialog");
+  const saveLfs = page.getByRole("button", { name: "Save LFS settings" });
+  const reviewClick = saveLfs.press("Enter");
+  const approval = await reviewLfs;
+  const reviewed = approval.message();
+  await approval.dismiss();
+  await reviewClick;
+  if (!reviewed.includes("Fixture site") || !reviewed.includes(`${fixtureURL}/info/lfs`) || reviewed.split(fixtureOrigin).length < 3) throw new Error("LFS confirmation omitted the project, endpoint or download origin");
+  if (await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/lfs`)).json()).data.settings.endpoint, id)) throw new Error("dismissing LFS approval saved the endpoint");
   page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button", { name: "Save LFS settings" }).click();
   await page.getByText("LFS settings saved.").waitFor();
@@ -841,6 +856,8 @@ try {
   });
   if (publicationRootResponse.status !== 200 || publicationRootResponse.body.code !== "deployment.root_loaded" || publicationRootResponse.body.data.publicationRoot !== join(dir, "state.sqlite.publications")) throw new Error(`unexpected publication root outcome: ${JSON.stringify(publicationRootResponse)}`);
   const publishedPath = join(publicationRootResponse.body.data.publicationRoot, "production-site");
+  await page.getByLabel("Publication folder").fill("../outside");
+  await page.getByText("Enter a single folder name, not a path.").waitFor();
   await page.getByLabel("Publication folder").fill("production-site");
   await page.getByText(`Full path: ${publishedPath}`, { exact: true }).waitFor();
   try { await page.locator('option[value="branch:feature/search"]').waitFor({ state: "attached" }); } catch {
@@ -848,7 +865,14 @@ try {
     const cached = await page.evaluate(async projectID => (await (await fetch(`/api/projects/${projectID}/refs`)).json()).data, id);
     throw new Error(`deployment targets missing feature branch: ${options}; cached refs: ${JSON.stringify(cached)}`);
   }
-  await page.locator("form").locator("select").selectOption("branch:feature/search");
+  const picker = page.locator("form select");
+  await picker.selectOption("commit");
+  await page.getByLabel("Full commit ID").fill("abcdef");
+  await page.getByText(/Enter all 40 hexadecimal/).waitFor();
+  const createDeployment = page.getByRole("button", { name: "Create deployment" });
+  if (await createDeployment.isEnabled()) throw new Error("short commit ID enabled publication");
+  await picker.selectOption("branch:feature/search");
+  await page.getByText(/Creating a deployment queues publication/).waitFor();
   const deploymentResponse = page.waitForResponse(response => response.url().endsWith("/api/deployments") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Create deployment" }).click();
   const deploymentCreated = await deploymentResponse;
@@ -1147,6 +1171,9 @@ try {
   milestone("change branch target and deploy no-op");
   await page.getByRole("button", { name: "Rollback", exact: true }).click();
   await page.getByLabel("Target for Production site").selectOption("branch:main");
+  await page.getByText(/Changing the target queues a one-off publication/).waitFor();
+  await page.getByText("From: branch:feature/search", { exact: true }).waitFor();
+  await page.getByText("To: branch:main", { exact: true }).waitFor();
   const targetUpdate = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/target`));
   await page.getByRole("button", { name: "Change target" }).click();
   if ((await targetUpdate).status() !== 202) throw new Error("changing the deployment branch did not queue publication");

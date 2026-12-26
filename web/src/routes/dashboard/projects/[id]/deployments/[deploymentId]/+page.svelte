@@ -14,7 +14,8 @@
 	import RollbackHistory from '#lib/components/RollbackHistory.svelte';
 	import { ArrowLeft, GitCommitHorizontal, RefreshCw, Rocket, Trash2 } from '@lucide/svelte';
 
-	type Ref = { kind: 'branch' | 'tag'; name: string; commit: string };
+	import DeploymentTarget from '#lib/components/DeploymentTarget.svelte';
+	import { targetInput, targetKey, type Ref } from '#lib/deployment-target.js';
 	type Project = { id: string; name: string; lastFetched: string | null };
 	let projectId = $derived(page.params.id);
 	let deploymentId = $derived(page.params.deploymentId);
@@ -26,7 +27,8 @@
 	let historyStatus = $state<'loading' | 'loaded' | 'error'>('loading');
 	let historyError = $state('');
 	let targetSelection = $state('');
-	let targetSearch = $state('');
+	let commit = $state('');
+	let queuedTarget = $state('');
 	let error = $state('');
 	let publicationStatusError = $state('');
 	let refsError = $state('');
@@ -76,10 +78,8 @@
 	let movePreview = $derived(publicationFolderPreview(publicationRoot, movePath));
 	let viewVersion = 0;
 	let refreshController: AbortController | undefined;
-	const key = (ref: Ref) => `${ref.kind}:${ref.name}`;
-	let matchingRefs = $derived(
-		refs.filter((ref) => ref.name.toLowerCase().includes(targetSearch.toLowerCase()))
-	);
+	let target = $derived(targetInput(refs, targetSelection, commit));
+	let changed = $derived(item && target && targetKey(item) !== targetKey(target));
 	const jobStatus = (job: Job) =>
 		job.status === 'failed' && job.log.toLowerCase().includes('interrupted')
 			? 'Interrupted'
@@ -205,23 +205,21 @@
 		);
 	}
 	async function changeTarget(id: string) {
-		const target = refs.find((ref) => key(ref) === targetSelection);
-		if (busy || !item || !project || !target) return;
+		if (busy || !item || !project || !target || !changed) return;
+		const requested = target;
+		queuedTarget = '';
 		const version = viewVersion;
 		busy = true;
 		error = '';
 		try {
-			const outcome = await sdk.deployments.changeTarget(id, {
-				targetKind: target.kind as 'branch' | 'tag',
-				targetName: target.name,
-				commit: target.commit
-			});
+			const outcome = await sdk.deployments.changeTarget(id, requested);
 			if (version !== viewVersion) return;
-			if (outcome.code !== 'deployment.target_changed') {
+			if (outcome.code !== 'deployment.target_changed' || !outcome.data.jobId) {
 				error =
 					'Could not confirm whether the target change was accepted. Refresh deployment details before trying again.';
 				return;
 			}
+			queuedTarget = targetKey(requested);
 			refreshActiveReads();
 		} catch (cause) {
 			if (version !== viewVersion) return;
@@ -352,7 +350,8 @@
 		publicationStatusError = '';
 		refsError = '';
 		targetSelection = '';
-		targetSearch = '';
+		commit = '';
+		queuedTarget = '';
 		confirmation = null;
 		acceptedJob = '';
 		cleanupPending = false;
@@ -390,7 +389,7 @@
 				return;
 			}
 			project = foundProject;
-			const previousTarget = item && `${item.targetKind}:${item.targetName ?? ''}`;
+			const previousTarget = item && targetKey(item);
 			if (item?.publicationPath && item.publicationPath !== found.publicationPath)
 				moveConfirmation = null;
 			if (
@@ -399,11 +398,11 @@
 			)
 				confirmation = null;
 			item = found;
-			if (!targetSelection || previousTarget !== `${found.targetKind}:${found.targetName ?? ''}`)
-				targetSelection =
-					(found.targetKind === 'branch' || found.targetKind === 'tag') && found.targetName
-						? `${found.targetKind}:${found.targetName}`
-						: `commit:${found.commit}`;
+			if (!targetSelection || previousTarget !== targetKey(found)) {
+				targetSelection = found.targetKind === 'commit' ? 'commit' : targetKey(found);
+				commit = found.targetKind === 'commit' ? found.commit : '';
+				if (queuedTarget !== targetKey(found)) queuedTarget = '';
+			}
 			loading = false;
 			missing = false;
 			publicationStatusError = '';
@@ -676,7 +675,14 @@
 						{#if reservedMovePath}
 							<p class="mt-1 text-xs text-red-800">This folder name is reserved. Choose another.</p>
 						{/if}
+						{#if publicationRoot}<p class="mt-2 text-sm">
+								Publication root: <code>{publicationRoot}</code>
+							</p>{/if}
+						{#if movePath && !validMovePath && !reservedMovePath}
+							<p class="text-sm text-red-800">Enter a single folder name, not a path.</p>
+						{/if}
 						{#if movePreview && movePreview !== item.publicationPath}
+							<p class="text-sm">Full path: <code>{movePreview}</code></p>
 							<button
 								class="mt-3 min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
 								onclick={() =>
@@ -754,41 +760,28 @@
 						>
 					{/if}
 				</div>
-				<div class="mt-3 flex flex-wrap items-end gap-2">
-					<label class="grid min-w-0 grow basis-64 gap-1 text-sm font-medium text-[#354238]"
-						>Change target
-						<input
-							class="min-h-10 rounded-lg border border-[#aeb9ae] px-3"
-							aria-label={`Search targets for ${item.name}`}
-							placeholder="Search branches and tags"
-							bind:value={targetSearch}
-						/>
-						<select
-							class="min-h-10 rounded-lg border border-[#aeb9ae] px-3"
-							aria-label={`Target for ${item.name}`}
-							bind:value={targetSelection}
-						>
-							{#if item.targetKind === 'commit' || !refs.some((ref) => key(ref) === targetSelection) || !refs.some((ref) => key(ref) === targetSelection && ref.name
-											.toLowerCase()
-											.includes(targetSearch.toLowerCase()))}<option
-									value={targetSelection}
-									disabled
-									>{item.targetKind === 'commit'
-										? `Current commit · ${item.commit}`
-										: `Current target · ${item.targetName ?? item.commit}`}</option
-								>{/if}
-							{#each matchingRefs as ref (key(ref))}<option value={key(ref)}
-									>{ref.kind}: {ref.name}</option
-								>{/each}
-						</select>
-					</label>
+				<div class="mt-4 grid min-w-0 gap-3 border-t border-[var(--line)] pt-4">
+					<h3 class="font-bold">Deployment target</h3>
+					<DeploymentTarget {refs} {busy} {item} bind:selection={targetSelection} bind:commit />
+					{#if changed && target}
+						<div class="rounded-lg bg-[var(--faint)] p-3 text-sm" aria-live="polite">
+							<p>From: <code>{targetKey(item)}</code></p>
+							<p>To: <code>{targetKey(target)}</code></p>
+							<p>
+								Changing the target queues a one-off publication. Check the latest job to see when
+								it goes live.
+							</p>
+						</div>
+					{:else if queuedTarget}
+						<p role="status" class="text-sm">
+							Publication queued for <code>{queuedTarget}</code>. Check the latest job for the
+							result.
+						</p>
+					{/if}
 					<button
-						class="min-h-10 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
+						class="action w-fit"
 						onclick={() => item && changeTarget(item.id)}
-						disabled={busy ||
-							!refs.some((ref) => key(ref) === targetSelection) ||
-							targetSelection === `${item.targetKind}:${item.targetName ?? ''}`}
-						>Change target</button
+						disabled={busy || !changed}>Change target</button
 					>
 				</div>
 				{#if item.targetKind === 'branch' && item.targetName && !['deleting', 'deletion_failed', 'recovery_required'].includes(item.status)}
@@ -943,8 +936,7 @@
 		flex-wrap: wrap;
 	}
 	.row > div,
-	input,
-	select {
+	input {
 		min-width: 0;
 		max-width: 100%;
 	}

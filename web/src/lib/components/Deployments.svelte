@@ -13,7 +13,8 @@
 	import type { Deployment } from '#lib/sdk/deployments.js';
 	import LatestJob from './LatestJob.svelte';
 
-	type Ref = { kind: 'branch' | 'tag'; name: string; commit: string };
+	import { targetInput, type Ref } from '#lib/deployment-target.js';
+	import DeploymentTarget from './DeploymentTarget.svelte';
 	let { projectId, onCount }: { projectId: string; onCount: (count: number | null) => void } =
 		$props();
 	const icons = { branch: GitBranch, tag: Tag, commit: GitCommitHorizontal };
@@ -27,16 +28,12 @@
 	let publicationPath = $state('');
 	let publicationRoot = $state('');
 	let selectedRef = $state('');
-	let refSearch = $state('');
+	let commit = $state('');
 	let error = $state('');
 	let busy = $state(false);
 	let viewVersion = 0;
 	let refreshController: AbortController | undefined;
-	const key = (ref: Ref) => `${ref.kind}:${ref.name}`;
-	let filteredRefs = $derived(
-		refs.filter((ref) => ref.name.toLowerCase().includes(refSearch.toLowerCase()))
-	);
-	let selectedTarget = $derived(refs.find((ref) => key(ref) === selectedRef));
+	let selectedTarget = $derived(targetInput(refs, selectedRef, commit));
 	let reservedPublicationPath = $derived(isReservedPublicationFolder(publicationPath));
 	let validPublicationPath = $derived(isValidPublicationFolder(publicationPath));
 	let publicationPreview = $derived(publicationFolderPreview(publicationRoot, publicationPath));
@@ -65,9 +62,7 @@
 		error = '';
 		try {
 			const outcome = await sdk.deployments.create({
-				targetKind: selectedTarget.kind,
-				targetName: selectedTarget.name,
-				commit: selectedTarget.commit,
+				...selectedTarget,
 				projectId,
 				name,
 				publicationPath
@@ -85,6 +80,10 @@
 			}
 			await goto(`/dashboard/projects/${projectId}/deployments/${result.id}`);
 		} catch (cause) {
+			if (cause instanceof BrowserSDKError && cause.outcome.code === 'publication.path_conflict') {
+				error = 'That publication path is unavailable. Choose an unused folder name.';
+				return;
+			}
 			error =
 				cause instanceof BrowserSDKError &&
 				(cause.outcome.kind !== 'server' || cause.outcome.status >= 500)
@@ -262,79 +261,70 @@
 		>
 			{error}
 		</p>{/if}
-	<div class="mt-4 flex flex-wrap items-end gap-3">
-		<label
-			class="grid min-w-0 grow basis-56 gap-1 text-sm font-medium text-[#354238]"
-			for="branch-search"
-			>Find a branch or tag
-			<input
-				id="branch-search"
-				class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
-				bind:value={refSearch}
-				placeholder="Search branches and tags"
-			/>
-		</label>
+	<div class="mt-4 flex flex-wrap items-center justify-between gap-3">
+		<p class="text-sm text-[#58645b]">
+			{lastFetched
+				? `Last fetched ${new Date(lastFetched).toLocaleString()}.`
+				: 'Targets have not been fetched yet.'}
+		</p>
 		<button
 			class="min-h-11 rounded-lg border border-[#aeb9ae] px-4 font-semibold text-[#214c30] disabled:opacity-60"
 			onclick={refreshRefs}
 			disabled={busy}>Refresh branches and tags</button
 		>
 	</div>
-	<p class="mt-2 text-sm text-[#58645b]">
-		{lastFetched
-			? `Last fetched ${new Date(lastFetched).toLocaleString()}.`
-			: 'Targets have not been fetched yet.'}
-	</p>
-	<form class="mt-4 grid gap-4 sm:grid-cols-2" onsubmit={create}>
-		<label class="grid gap-1 text-sm font-medium text-[#354238]"
-			>Deployment name
-			<input
-				class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
-				bind:value={name}
-				maxlength="100"
-				required
-			/>
-		</label>
-		<label class="grid gap-1 text-sm font-medium text-[#354238]"
-			>Branch or tag
-			<select
-				class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
-				bind:value={selectedRef}
-				required
-			>
-				<option value="" disabled>Select a branch or tag</option>
-				{#each filteredRefs as ref (key(ref))}<option value={key(ref)}
-						>{ref.kind}: {ref.name}</option
-					>{/each}
-			</select>
-		</label>
-		<label class="grid gap-1 text-sm font-medium text-[#354238]"
-			>Publication folder
-			<input
-				class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
-				bind:value={publicationPath}
-				aria-describedby="publication-folder-hint"
-				pattern={publicationFolderPattern}
-				maxlength="100"
-				required
-			/>
-			<span id="publication-folder-hint" class="text-xs font-normal text-[#58645b]"
-				>One folder name, with no slashes. Use letters, numbers, dots, hyphens or underscores; start
-				with a letter or number.</span
-			>
-			{#if reservedPublicationPath}
-				<span class="text-xs font-normal text-red-800"
-					>This folder name is reserved. Choose another.</span
+	<form class="mt-4 grid gap-4" onsubmit={create}>
+		<DeploymentTarget {refs} {busy} bind:selection={selectedRef} bind:commit />
+		<div class="fields">
+			<label class="grid gap-1 text-sm font-medium text-[#354238]"
+				>Deployment name
+				<input
+					class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
+					bind:value={name}
+					disabled={busy}
+					maxlength="100"
+					required
+				/>
+			</label>
+			<label class="grid gap-1 text-sm font-medium text-[#354238]"
+				>Publication folder
+				<input
+					class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
+					bind:value={publicationPath}
+					disabled={busy}
+					aria-describedby="publication-folder-hint"
+					pattern={publicationFolderPattern}
+					maxlength="100"
+					required
+				/>
+				<span id="publication-folder-hint" class="text-xs font-normal text-[#58645b]"
+					>One folder name, with no slashes. Use letters, numbers, dots, hyphens or underscores;
+					start with a letter or number.</span
 				>
+				{#if reservedPublicationPath}
+					<span class="text-xs font-normal text-red-800"
+						>This folder name is reserved. Choose another.</span
+					>
+				{:else if publicationPath && !validPublicationPath}
+					<span class="text-xs text-red-800">Enter a single folder name, not a path.</span>
+				{/if}
+			</label>
+		</div>
+		<div class="preview" aria-live="polite">
+			{#if publicationRoot}
+				<p>Publication root: <code>{publicationRoot}</code></p>
 			{/if}
-		</label>
-		{#if publicationPreview}
-			<p class="min-w-0 self-center text-sm text-[#58645b]">
-				Full path: <code class="break-all">{publicationPreview}</code>
-			</p>
-		{/if}
+			{#if publicationPreview}
+				<p class="min-w-0 self-center text-sm text-[#58645b]">
+					Full path: <code class="break-all">{publicationPreview}</code>
+				</p>
+			{/if}
+		</div>
+		<p class="text-sm text-[#58645b]">
+			Creating a deployment queues publication. Check the latest job to see when it goes live.
+		</p>
 		<button
-			class="min-h-11 w-fit self-start rounded-lg bg-[#214c30] px-5 font-semibold text-white disabled:opacity-60 sm:col-span-2"
+			class="min-h-11 w-fit self-start rounded-lg bg-[#214c30] px-5 font-semibold text-white disabled:opacity-60"
 			disabled={busy || !selectedTarget || !validPublicationPath || !publicationRoot || !!listError}
 			>Create deployment</button
 		>
@@ -443,9 +433,23 @@
 		font-weight: 600;
 	}
 
+	.fields {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+		align-items: start;
+		gap: 14px;
+	}
+
+	.preview {
+		padding: 12px;
+		border-radius: var(--control-radius);
+		background: var(--faint);
+		color: var(--muted);
+		font-size: 13px;
+	}
+
 	label,
-	input,
-	select {
+	input {
 		min-width: 0;
 		background: var(--paper);
 	}
@@ -461,16 +465,6 @@
 			align-items: center;
 			flex-wrap: wrap;
 			gap: 10px;
-		}
-	}
-
-	@container (max-width: 540px) {
-		form {
-			grid-template-columns: minmax(0, 1fr);
-		}
-
-		form button {
-			grid-column: 1;
 		}
 	}
 </style>
