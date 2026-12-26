@@ -1,13 +1,8 @@
 <script lang="ts">
-	import { showDialog } from '#lib/modal.js';
+	import { modalAttachment, showDialog } from '#lib/modal.js';
 	import { BrowserSDKError, sdk } from '#lib/sdk/index.js';
 	import type { Deployment, DeploymentJob as Job } from '#lib/sdk/deployments.js';
-	import {
-		isReservedPublicationFolder,
-		isValidPublicationFolder,
-		publicationFolderPattern,
-		publicationFolderPreview
-	} from '#lib/publication-folder.js';
+	import { isValidPublicationFolder, publicationFolderPreview } from '#lib/publication-folder.js';
 	import { PublicationStatusUnavailableError } from '#lib/publication-status.js';
 	import { afterNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -25,6 +20,7 @@
 	} from '@lucide/svelte';
 
 	import DeploymentTarget from '#lib/components/DeploymentTarget.svelte';
+	import PublicationFolder from '#lib/components/PublicationFolder.svelte';
 	import { targetInput, targetKey, type Ref } from '#lib/deployment-target.js';
 	type Project = { id: string; name: string; lastFetched: string | null };
 	let projectId = $derived(page.params.id);
@@ -32,7 +28,7 @@
 	let project = $state.raw<Project | null>(null);
 	let item = $state.raw<Deployment | null>(null);
 	let refs = $state.raw<Ref[]>([]);
-	let refsLoaded = false;
+	let refsLoaded = $state(false);
 	let jobs = $state.raw<Job[] | null>(null);
 	let openLog = $state<string | null>(null);
 	let historyStatus = $state<'loading' | 'loaded' | 'error'>('loading');
@@ -79,8 +75,12 @@
 	let moveOpen = $state(false);
 	let movePath = $state('');
 	let moveConfirmation = $state<{ oldPath: string; newPath: string } | null>(null);
+	const moveModal = modalAttachment(
+		() => (moveConfirmation = null),
+		() => busy
+	);
 	let moveRootError = $state('');
-	let reservedMovePath = $derived(isReservedPublicationFolder(movePath));
+	let movedPath = $state('');
 	let validMovePath = $derived(isValidPublicationFolder(movePath));
 	let movePreview = $derived(publicationFolderPreview(publicationRoot, movePath));
 	let viewVersion = 0;
@@ -311,6 +311,7 @@
 			});
 			if (!isCurrent()) return;
 			moveConfirmation = null;
+			movedPath = confirmation.newPath;
 			movePath = '';
 			moveOpen = false;
 			refreshActiveReads();
@@ -363,6 +364,7 @@
 		confirmation = null;
 		acceptedJob = '';
 		cleanupPending = false;
+		movedPath = '';
 		movePath = '';
 		moveOpen = false;
 		moveConfirmation = null;
@@ -386,6 +388,7 @@
 			);
 			if (!foundProject || !found) {
 				confirmation = null;
+				moveConfirmation = null;
 				for (const dispose of scopedDisposers) dispose();
 				scopedDisposers = [];
 				scopedKey = '';
@@ -458,6 +461,7 @@
 						if (!current()) return;
 						if (cause) {
 							publicationRoot = '';
+							moveConfirmation = null;
 							moveRootError =
 								'Could not load the publication root. Refresh the page to move this deployment.';
 							return;
@@ -534,10 +538,10 @@
 		><ArrowLeft size={16} />{project?.name ?? 'Project'}</a
 	>
 	{#if loading}
-		<h1 class="mt-5 text-3xl font-semibold text-[#243528]">Loading deployment…</h1>
+		<h1 class="mt-5" aria-live="polite">Loading deployment…</h1>
 	{:else if missing}
-		<h1 class="mt-5 text-3xl font-semibold text-[#243528]">Deployment not found</h1>
-		<p class="mt-3 text-[#58645b]">
+		<h1 class="mt-5">Deployment not found</h1>
+		<p class="feedback warning mt-3" role="status">
 			This deployment may have been deleted or does not belong to this project.
 		</p>
 	{:else if item && project}
@@ -556,28 +560,14 @@
 			>
 		</div>
 	{:else}
-		<h1 class="mt-5 text-3xl font-semibold text-[#243528]">Deployment unavailable</h1>
+		<h1 class="mt-5">Deployment unavailable</h1>
 	{/if}
-	{#if error}<p
-			role="alert"
-			class="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-		>
-			{error}
-		</p>{/if}
-	{#if publicationStatusError}<p
-			role="alert"
-			class="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-		>
+	{#if error}<p role="alert" class="feedback error mt-4">{error}</p>{/if}
+	{#if publicationStatusError}<p role="alert" class="feedback error mt-4">
 			{publicationStatusError}
 		</p>{/if}
-	{#if refsError}<p
-			role="alert"
-			class="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-		>
-			{refsError}
-		</p>{/if}
 	{#if cleanupPending}
-		<p role="alert" class="mt-4 rounded-lg bg-amber-50 p-3 text-amber-900">
+		<p role="alert" class="feedback warning mt-4">
 			Deployment deletion was accepted, but cleanup is still pending. Refresh before taking further
 			action.
 		</p>
@@ -602,7 +592,7 @@
 					{:else}
 						<p>No live release yet.</p>
 					{/if}
-					<p class="mt-2 text-sm text-[#58645b]">
+					<p class="deployment-preview">
 						Publication path: <code class="break-all">{item.publicationPath}</code>
 					</p>
 					<button
@@ -630,7 +620,7 @@
 					{#if historyStatus === 'error'}
 						<p>Latest attempt unavailable. Refresh to check the result.</p>
 					{:else if acceptedJob}
-						<p>Queued. Waiting for job details…</p>
+						<p class="feedback">Queued. Waiting for job details…</p>
 					{:else if latest}
 						<p>
 							{latest.force ? 'Hard re-deploy' : 'Deployment'} · {new Date(
@@ -642,108 +632,81 @@
 					{:else}
 						<p>{jobs ? 'No attempts yet.' : 'Loading latest attempt…'}</p>
 					{/if}
-					{#if item.error}<p role="alert" class="text-red-800">{item.error}</p>{/if}
+					{#if item.error}<p role="alert" class="feedback error">{item.error}</p>{/if}
 					<a class="back" href="#history">Deployment history ↓</a>
 				</section>
 			</div>
 			<fieldset class="panel" disabled={blocked}>
 				<h2>Deployment settings</h2>
-				<div class="mt-4 border-t border-[#e1e6df] pt-4">
+				<div class="grid grid-cols-1 gap-3 border-t border-(--line) pt-4">
 					<button
-						class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
+						class="action"
+						aria-expanded={moveOpen}
 						onclick={() => {
 							moveOpen = !moveOpen;
+							movedPath = '';
 							moveConfirmation = null;
 						}}
 						disabled={busy}>Move publication</button
 					>
-					{#if moveOpen}
-						{#if moveRootError}<p role="alert" class="mt-2 text-sm text-red-800">
-								{moveRootError}
-							</p>{/if}
-						<label
-							class="mt-3 grid gap-1 text-sm font-medium text-[#354238]"
-							for="move-publication-path"
-						>
-							Publication folder (within the publication root)
-							<input
-								id="move-publication-path"
-								class="min-h-10 rounded-lg border border-[#aeb9ae] px-3"
-								bind:value={movePath}
-								oninput={() => (moveConfirmation = null)}
-								disabled={busy || !publicationRoot}
-								maxlength="100"
-								pattern={publicationFolderPattern}
-							/>
-						</label>
-						<p class="mt-1 text-xs text-[#58645b]">
-							One folder name, with no slashes. Use letters, numbers, dots, hyphens or underscores;
-							start with a letter or number.
+					{#if movedPath && movedPath === item.publicationPath}
+						<p class="feedback" role="status">
+							Publication moved to <code>{movedPath}</code>. Update your web server’s document root.
 						</p>
-						{#if reservedMovePath}
-							<p class="mt-1 text-xs text-red-800">This folder name is reserved. Choose another.</p>
-						{/if}
-						{#if publicationRoot}<p class="mt-2 text-sm">
-								Publication root: <code>{publicationRoot}</code>
-							</p>{/if}
-						{#if movePath && !validMovePath && !reservedMovePath}
-							<p class="text-sm text-red-800">Enter a single folder name, not a path.</p>
-						{/if}
+					{/if}
+					{#if moveOpen}
+						<PublicationFolder
+							moving
+							root={publicationRoot}
+							bind:folder={movePath}
+							disabled={busy || !publicationRoot}
+							error={moveRootError}
+						/>
 						{#if movePreview && movePreview !== item.publicationPath}
-							<p class="text-sm">Full path: <code>{movePreview}</code></p>
 							<button
-								class="mt-3 min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
+								class="action"
 								onclick={() =>
 									item &&
 									(moveConfirmation = { oldPath: item.publicationPath, newPath: movePreview })}
 								disabled={busy}>Review move</button
 							>
 						{/if}
-						{#if moveConfirmation && moveConfirmation.oldPath === item.publicationPath && moveConfirmation.newPath === movePreview}
-							<div
-								class="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3"
-								role="dialog"
+						{#if !blocked && moveConfirmation && moveConfirmation.oldPath === item.publicationPath && moveConfirmation.newPath === movePreview}
+							<dialog
+								class="app-modal"
+								{@attach moveModal}
 								aria-label="Confirm publication move"
-								aria-modal="false"
+								aria-describedby="move-warning"
 							>
-								<p class="text-sm font-semibold text-[#354238]">Move published files?</p>
-								<p class="mt-2 text-sm text-[#354238]">
+								<h2>Move published files?</h2>
+								<p class="deployment-preview">
 									From: <code class="break-all">{moveConfirmation.oldPath}</code>
 								</p>
-								<p class="mt-1 text-sm text-[#354238]">
+								<p class="deployment-preview">
 									To: <code class="break-all">{moveConfirmation.newPath}</code>
 								</p>
-								<p class="mt-2 text-sm font-semibold text-amber-900">
+								<p id="move-warning" class="feedback warning">
 									Update your external web server’s document root to the new path. Until then, the
 									site may not be served.
 								</p>
-								<div class="mt-3 flex flex-wrap gap-2">
+								<div class="row">
 									<button
-										class="min-h-9 rounded-lg bg-[#214c30] px-3 text-sm font-semibold text-white disabled:opacity-60"
+										class="action"
+										onclick={(event) => {
+											event.currentTarget.closest('dialog')?.close();
+											moveConfirmation = null;
+										}}
+										disabled={busy}>Cancel</button
+									>
+									<button
+										class="primary-action"
 										onclick={() => item && moveDeployment(item.id)}
 										disabled={busy}>Confirm move</button
 									>
-									<button
-										class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold disabled:opacity-60"
-										onclick={() => (moveConfirmation = null)}
-										disabled={busy}>Cancel</button
-									>
 								</div>
-							</div>
+							</dialog>
 						{/if}
 					{/if}
-				</div>
-				<div class="mt-3 flex flex-wrap items-center justify-between gap-3">
-					<p class="text-sm text-[#58645b]">
-						{project.lastFetched
-							? `Last fetched ${new Date(project.lastFetched).toLocaleString()}.`
-							: 'Targets have not been fetched yet.'}
-					</p>
-					<button
-						class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
-						onclick={refreshRefs}
-						disabled={busy}>Refresh branches and tags</button
-					>
 				</div>
 				{#if item.targetKind === 'branch'}
 					<div class="row automation">
@@ -777,9 +740,19 @@
 				{/if}
 				<div class="mt-4 grid min-w-0 gap-3 border-t border-[var(--line)] pt-4">
 					<h3 class="font-bold">Deployment target</h3>
-					<DeploymentTarget {refs} {busy} {item} bind:selection={targetSelection} bind:commit />
+					<DeploymentTarget
+						{refs}
+						{busy}
+						{item}
+						loaded={refsLoaded}
+						error={refsError}
+						lastFetched={project.lastFetched}
+						refresh={refreshRefs}
+						bind:selection={targetSelection}
+						bind:commit
+					/>
 					{#if changed && target}
-						<div class="rounded-lg bg-[var(--faint)] p-3 text-sm" aria-live="polite">
+						<div class="deployment-preview" aria-live="polite">
 							<p>From: <code>{targetKey(item)}</code></p>
 							<p>To: <code>{targetKey(target)}</code></p>
 							<p>
@@ -788,7 +761,7 @@
 							</p>
 						</div>
 					{:else if queuedTarget}
-						<p role="status" class="text-sm">
+						<p role="status" class="feedback">
 							Publication queued for <code>{queuedTarget}</code>. Check the latest job for the
 							result.
 						</p>
@@ -818,7 +791,7 @@
 				{#if historyStatus === 'loading' && !jobs}
 					<p class="muted">Loading history…</p>
 				{:else if historyStatus === 'error'}
-					<p role="alert" class="danger">
+					<p role="alert" class="feedback error">
 						Could not load deployment history. {historyError}
 					</p>
 				{/if}
@@ -887,12 +860,19 @@
 			>
 		</section>
 		{#if confirmation}
-			<dialog {@attach showDialog} oncancel={cancelAction} aria-labelledby="confirm-title">
+			<dialog
+				class="app-modal"
+				{@attach showDialog}
+				oncancel={cancelAction}
+				aria-labelledby="confirm-title"
+			>
 				<h2 id="confirm-title">{confirmation}</h2>
 				<p>{project.name} · <strong>{item.name}</strong></p>
 				<code>{item.publicationPath}</code>
 				{#if confirmation === 'Delete deployment'}
-					<p>Delete “{item.name}” and remove its published files? This cannot be undone.</p>
+					<p class="feedback warning">
+						Delete “{item.name}” and remove its published files? This cannot be undone.
+					</p>
 				{:else}
 					{#if item.targetKind === 'branch'}
 						<p>Fetch the latest commit on branch <code>{item.targetName}</code>.</p>
@@ -975,8 +955,7 @@
 		justify-content: space-between;
 		flex-wrap: wrap;
 	}
-	.row > div,
-	input {
+	.row > div {
 		min-width: 0;
 		max-width: 100%;
 	}
@@ -1061,7 +1040,9 @@
 		color: var(--err);
 	}
 	.destructive {
-		background: #ac302e;
+		background: var(--rose);
+		color: var(--err);
+		border-color: currentColor;
 	}
 	.pill {
 		font-size: 12px;
@@ -1084,9 +1065,6 @@
 		max-height: 90dvh;
 		overflow: auto;
 		overflow-wrap: anywhere;
-	}
-	dialog::backdrop {
-		background: #08161380;
 	}
 	dialog > code {
 		background: var(--faint);

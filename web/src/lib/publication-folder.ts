@@ -1,5 +1,5 @@
 // Client-side guidance only. The Go API remains authoritative for validation and reservations.
-export const publicationFolderPattern = '(?!(?:[0-9a-f]{32})$)[A-Za-z0-9][A-Za-z0-9._-]*';
+export const publicationFolderPattern = '(?!(?:[0-9a-f]{32})$)[A-Za-z0-9][A-Za-z0-9._\\-]*';
 
 export function isReservedPublicationFolder(folder: string): boolean {
 	return /^[0-9a-f]{32}$/.test(folder);

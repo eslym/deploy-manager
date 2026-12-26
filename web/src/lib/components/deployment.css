@@ -1,0 +1,61 @@
+.deployment-field {
+	display: grid;
+	gap: 6px;
+	min-width: 0;
+	font-size: 14px;
+	font-weight: 500;
+}
+
+.deployment-field :is(input, select),
+.deployment-button {
+	min-height: 40px;
+	min-width: 0;
+	max-width: 100%;
+	padding: 6px 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--control-radius);
+	background: var(--paper);
+	color: var(--fg);
+	font-weight: 400;
+}
+
+.deployment-field :is(input, select) {
+	width: 100%;
+}
+
+.deployment-field [aria-invalid='true'] {
+	border-color: var(--err);
+}
+
+.deployment-button {
+	color: var(--accent);
+	font-weight: 500;
+}
+
+.deployment-button:hover:enabled {
+	border-color: var(--accent);
+}
+
+.deployment-field :disabled,
+.deployment-button:disabled {
+	opacity: 0.6;
+}
+
+.deployment-hint,
+.deployment-preview {
+	color: var(--muted);
+	font-size: 13px;
+}
+
+.deployment-preview {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	border-radius: var(--control-radius);
+	padding: 12px;
+	background: var(--faint);
+}
+
+.deployment-preview code {
+	color: var(--fg);
+	white-space: pre-wrap;
+}

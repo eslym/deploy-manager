@@ -1104,7 +1104,13 @@ try {
   await page.getByLabel("Publication folder").fill("../outside");
   await page.getByText("Enter a single folder name, not a path.").waitFor();
   await page.getByLabel("Publication folder").fill("production-site");
-  await page.getByText(`Full path: ${publishedPath}`, { exact: true }).waitFor();
+  const pathPreview = page.getByText(`Full path: ${publishedPath}`, { exact: true });
+  await pathPreview.waitFor();
+  const deploymentViewport = page.viewportSize();
+  await assertFitsViewport(page, "Desktop deployment creation", pathPreview);
+  await page.getByRole("button", { name: "Switch to dark theme" }).press("Enter");
+  await page.setViewportSize({ width: 360, height: 740 });
+  await assertFitsViewport(page, "Mobile deployment creation", pathPreview);
   try { await page.locator('option[value="branch:feature/search"]').waitFor({ state: "attached" }); } catch {
     const options = await page.locator("form select").first().innerHTML();
     const cached = await page.evaluate(async projectID => (await (await fetch(`/api/projects/${projectID}/refs`)).json()).data, id);
@@ -1116,10 +1122,13 @@ try {
   await page.getByText(/Enter all 40 hexadecimal/).waitFor();
   const createDeployment = page.getByRole("button", { name: "Create deployment" });
   if (await createDeployment.isEnabled()) throw new Error("short commit ID enabled publication");
+  await assertFitsViewport(page, "Commit validation");
+  await page.setViewportSize(deploymentViewport);
+  await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
   await picker.selectOption("branch:feature/search");
   await page.getByText(/Creating a deployment queues publication/).waitFor();
   const deploymentResponse = page.waitForResponse(response => response.url().endsWith("/api/deployments") && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Create deployment" }).click();
+  await createDeployment.press("Enter");
   const deploymentCreated = await deploymentResponse;
   if (deploymentCreated.status() !== 201) throw new Error(`deployment creation returned ${deploymentCreated.status()}: ${await deploymentCreated.text()}`);
   if (deploymentCreated.request().postDataJSON().publicationPath !== "production-site") throw new Error("dashboard did not submit the chosen publication folder");
@@ -1212,6 +1221,7 @@ try {
   await page.waitForURL(`**/dashboard/projects/${id}/deployments/${deploymentID}`);
   await page.goto(`https://${appListen}/dashboard/projects/${id}/deployments/missing-deployment`, { waitUntil: "domcontentloaded" });
   await page.getByText(/Deployment not found/i).waitFor();
+  if (await page.getByRole("button", { name: "Deploy", exact: true }).count()) throw new Error("missing deployment exposed publication actions");
   await page.goto(`https://${appListen}/dashboard/projects/${ordinaryProject.id}/deployments/${deploymentID}`, { waitUntil: "domcontentloaded" });
   await page.getByText(/Deployment not found/i).waitFor();
   if (await page.getByRole("button", { name: "Deploy", exact: true }).count()) throw new Error("another project's deployment exposed its actions");
@@ -1433,13 +1443,21 @@ try {
     return jobs.find(job => job.id === resumedJob.jobId)?.status === "succeeded";
   }, "deployment after permanent rollback resume");
   milestone("change branch target and deploy no-op");
+  await liveRelease.getByText(featureCommit).waitFor();
   await page.getByRole("button", { name: "Rollback", exact: true }).click();
   await page.getByLabel("Target for Production site").selectOption("branch:main");
   await page.getByText(/Changing the target queues a one-off publication/).waitFor();
   await page.getByText("From: branch:feature/search", { exact: true }).waitFor();
   await page.getByText("To: branch:main", { exact: true }).waitFor();
+  await assertFitsViewport(page, "Desktop target change");
+  await page.getByRole("button", { name: "Switch to dark theme" }).press("Enter");
+  await page.setViewportSize({ width: 360, height: 740 });
+  await assertFitsViewport(page, "Mobile target change", liveRelease);
+  await assertFitsViewport(page, "Live commit", liveRelease.getByText(featureCommit));
+  await page.setViewportSize(deploymentViewport);
+  await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
   const targetUpdate = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/target`));
-  await page.getByRole("button", { name: "Change target" }).click();
+  await page.getByRole("button", { name: "Change target" }).press("Enter");
   if ((await targetUpdate).status() !== 202) throw new Error("changing the deployment branch did not queue publication");
   await waitFor(async () => {
     try { return (await readFile(join(publishedPath, "index.html"), "utf8")) === "<!doctype html><title>main</title>\n"; } catch { return false; }
@@ -2185,8 +2203,22 @@ try {
   await commitCard.getByRole("button", { name: /Move publication/i }).click();
   await commitCard.getByLabel(/Publication folder/i).fill("ssh-readable-site");
   const moveReview = commitCard.getByRole("dialog", { name: /move/i });
+  const reviewMove = commitCard.getByRole("button", { name: /Review move/i });
+  const moveViewport = page.viewportSize();
+  await page.getByRole("button", { name: "Switch to dark theme" }).press("Enter");
+  await page.setViewportSize({ width: 360, height: 740 });
+  await reviewMove.press("Enter");
+  await moveReview.waitFor();
+  await assertModalDialog(moveReview);
+  await assertFitsViewport(page, "Mobile publication move", moveReview);
+  await page.keyboard.press("Escape");
+  await moveReview.waitFor({ state: "detached" });
+  if (!await reviewMove.evaluate(node => node === document.activeElement)) throw new Error("Escape did not return focus to Review move");
+  await page.setViewportSize(moveViewport);
+  await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
   await commitCard.getByRole("button", { name: /Review move/i }).click();
   await moveReview.waitFor();
+  await assertFitsViewport(page, "Desktop publication move", moveReview);
   const warning = await moveReview.innerText();
   if (!warning.includes(sshPublishedPath) || !warning.includes(movedPath)) throw new Error(`move warning did not identify both old and new paths: ${warning}`);
   await moveReview.getByRole("button", { name: /Cancel/i }).click();
