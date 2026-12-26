@@ -250,6 +250,39 @@ async function assertActivity(page, projectId, deploymentId, job) {
   await page.waitForURL(`**/dashboard/projects/${projectId}/deployments/${deploymentId}`);
 }
 
+async function reviewChange(opener, expected) {
+  const page = opener.page();
+  const dialog = page.getByRole("dialog");
+  const viewport = page.viewportSize();
+  const original = await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme);
+  for (const theme of ["light", "dark"]) {
+    const toggle = page.getByRole("button", { name: `Switch to ${theme} theme` });
+    if (await toggle.isVisible()) await toggle.press("Enter");
+    for (const width of [360, 1280]) {
+      await page.setViewportSize({ width, height: 740 });
+      await opener.press("Enter");
+      await dialog.waitFor({ timeout: 3000 });
+      const cancel = dialog.getByRole("button", { name: "Cancel" });
+      if (!await cancel.evaluate(node => node === document.activeElement)) throw new Error("Cancel did not receive initial focus");
+      await assertModalDialog(dialog);
+      const text = await dialog.innerText();
+      if (!expected.every(part => text.includes(part))) throw new Error("Incomplete confirmation");
+      if (await dialog.evaluate((node, theme) => node.scrollWidth > node.clientWidth || getComputedStyle(node).colorScheme !== theme, theme)) throw new Error(`Confirmation layout or theme at ${width}, ${theme}`);
+      if (width === 360) await page.keyboard.press("Escape");
+      else await cancel.click();
+      await dialog.waitFor({ state: "hidden" });
+      if (!await opener.evaluate(node => node === document.activeElement)) throw new Error("Confirmation did not restore focus");
+    }
+  }
+  await page.setViewportSize(viewport);
+  if (original === "light") await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
+}
+
+async function confirmChange(opener, name) {
+  await opener.press("Enter");
+  await opener.page().getByRole("dialog").getByRole("button", { name, exact: true }).press("Enter");
+}
+
 async function assertModalDialog(dialog) {
   // Inspect rendering and browser behavior, rather than trusting aria-modal alone.
   const state = await dialog.evaluate(node => {
@@ -876,17 +909,18 @@ try {
   if (await verifiedInternal.isChecked()) throw new Error("new LFS destinations inherited a prior verification");
   await page.getByLabel("Object download origins").fill(fixtureOrigin);
   await verifiedInternal.press("Space");
-  const reviewLfs = page.waitForEvent("dialog");
   const saveLfs = page.getByRole("button", { name: "Save LFS settings" });
-  const reviewClick = saveLfs.press("Enter");
-  const approval = await reviewLfs;
-  const reviewed = approval.message();
-  await approval.dismiss();
-  await reviewClick;
-  if (!reviewed.includes("Fixture site") || !reviewed.includes(`${fixtureURL}/info/lfs`) || reviewed.split(fixtureOrigin).length < 3) throw new Error("LFS confirmation omitted the project, endpoint or download origin");
+  const longServer = `${fixtureURL}/${"long-path".repeat(30)}/info/lfs`;
+  const longOrigin = `https://${"objects.".repeat(16)}example.org`;
+  await page.getByLabel("LFS server URL").fill(longServer);
+  await page.getByLabel("Object download origins").fill(`${fixtureOrigin}\n${longOrigin}`);
+  await verifiedInternal.check();
+  await reviewChange(saveLfs, ["Fixture site", longServer, longOrigin, "Allowed", "independently verified"]);
+  await page.getByLabel("LFS server URL").fill(`${fixtureURL}/info/lfs`);
+  await page.getByLabel("Object download origins").fill(fixtureOrigin);
+  await verifiedInternal.check();
   if (await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/lfs`)).json()).data.settings.endpoint, id)) throw new Error("dismissing LFS approval saved the endpoint");
-  page.once("dialog", dialog => dialog.accept());
-  await page.getByRole("button", { name: "Save LFS settings" }).click();
+  await confirmChange(saveLfs, "Save LFS settings");
   await page.getByText("LFS settings saved.").waitFor();
   const configuredLfsSettings = await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/lfs`)).json()).data, id);
   if (JSON.stringify(configuredLfsSettings.settings.objectOrigins) !== JSON.stringify([fixtureOrigin])) throw new Error(`configured LFS destinations were not rendered consistently: ${JSON.stringify(configuredLfsSettings.settings)}`);
@@ -951,8 +985,7 @@ try {
   await page.getByLabel("LFS server URL").fill(`${fixtureOrigin}/info/lfs`);
   await page.getByLabel("Object download origins").fill(fixtureOrigin);
   await page.getByLabel("I independently verified the internal destinations and intend to allow them.").check();
-  page.once("dialog", dialog => dialog.accept());
-  await page.getByRole("button", { name: "Save LFS settings" }).click();
+  await confirmChange(saveLfs, "Save LFS settings");
   const heldLfsSave = await lfsSaveIntercepted;
   await openProject(page, ordinaryProject.id, "Ordinary fixture site");
   releaseLfsSave();
@@ -1053,16 +1086,20 @@ try {
   });
   await hookButton("Copy URL").press("Enter");
   if (await page.evaluate(() => window.lastCopy) !== `https://${appListen}/webhooks/gitea/${id}`) throw new Error("Wrong webhook URL copied");
-  let setupWarning = "";
-  page.once("dialog", dialog => {
-    setupWarning = dialog.message();
-    return dialog.dismiss();
-  });
-  await hookButton("Set up webhook").press("Enter");
-  if (!["Fixture site", "Gitea", "another tab", "invalidates"].every(text => setupWarning.includes(text))) throw new Error("Incomplete setup warning");
+  const webhookWarning = ["Fixture site", "Gitea", "another tab", "invalidates", "Update"];
+  let giteaWrites = 0;
+  const countGiteaWrites = request => {
+    if (request.url().endsWith(giteaSettingsPath) && request.method() === "POST") giteaWrites++;
+  };
+  page.on("request", countGiteaWrites);
+  await reviewChange(hookButton("Set up webhook"), webhookWarning);
   await giteaWebhook.getByText("Not configured", { exact: true }).waitFor();
-  page.once("dialog", dialog => dialog.accept());
+  if (giteaWrites) throw new Error("Cancelled setup submitted a change");
   await hookButton("Set up webhook").press("Enter");
+  await page.getByRole("dialog").getByRole("button", { name: "Create secret" }).evaluate(button => {
+    button.click();
+    button.click();
+  });
   async function copyMaskedSecret() {
     await hookButton("Reveal secret").waitFor();
     await hookButton("Copy secret").press("Enter");
@@ -1071,6 +1108,8 @@ try {
     return value;
   }
   const firstGiteaSecret = await copyMaskedSecret();
+  page.off("request", countGiteaWrites);
+  if (giteaWrites !== 1) throw new Error(`Expected one secret creation, got ${giteaWrites}`);
   await githubWebhook.getByRole("button", { name: "Set up webhook" }).waitFor();
   await page.evaluate(() => window.denyCopy = true);
   await hookButton("Copy secret").click();
@@ -1113,25 +1152,23 @@ try {
   }
   await hookButton("Done").click();
   await hookButton("Reveal secret").waitFor({ state: "detached" });
-  let rotationWarning = "";
-  page.once("dialog", dialog => {
-    rotationWarning = dialog.message();
-    return dialog.dismiss();
-  });
-  await hookButton("Rotate secret").press("Enter");
-  if (!rotationWarning.includes("Fixture site") || !rotationWarning.includes("Gitea") || !rotationWarning.includes("invalidates")) throw new Error("Incomplete rotation warning");
+  await reviewChange(hookButton("Rotate secret"), webhookWarning);
   if (await sendGitea(firstGiteaSecret, "browser-gitea-initial") !== 200) throw new Error("Cancelled rotation changed the Gitea secret");
-  page.once("dialog", dialog => dialog.accept());
-  await giteaWebhook.getByRole("button", { name: "Rotate secret", exact: true }).click();
+  await confirmChange(hookButton("Rotate secret"), "Rotate secret");
   const rotatedGiteaSecret = await copyMaskedSecret();
   await waitFor(() => secondTabWebhookReads > initialSecondTabReads, "second-tab webhook settings refresh after rotation");
   if ((await secondTab.content()).includes(rotatedGiteaSecret) || await secondGiteaWebhook.getByRole("button", { name: "Reveal secret" }).count()) {
     throw new Error("webhook rotation secret was exposed in the second tab");
   }
   const secondGithub = secondTab.getByRole("region", { name: "GitHub webhook", exact: true });
-  secondTab.once("dialog", dialog => dialog.accept());
-  await secondGithub.getByRole("button", { name: "Set up webhook" }).click();
+  await githubWebhook.getByRole("button", { name: "Set up webhook" }).press("Enter");
+  const staleSetup = page.getByRole("dialog");
+  await staleSetup.waitFor();
+  await confirmChange(secondGithub.getByRole("button", { name: "Set up webhook" }), "Create secret");
   await secondGithub.getByRole("button", { name: "Reveal secret" }).waitFor();
+  const staleWarning = await staleSetup.innerText();
+  if (!["GitHub", "another tab", "invalidates"].every(text => staleWarning.includes(text))) throw new Error("Stale setup lost the invalidation warning");
+  await staleSetup.getByRole("button", { name: "Cancel" }).press("Enter");
   await githubWebhook.getByRole("button", { name: "Rotate secret" }).waitFor();
   if (await githubWebhook.getByRole("button", { name: "Reveal secret" }).count()) throw new Error("Another tab can reveal GitHub secret");
   await hookButton("Reveal secret").click();
@@ -2199,8 +2236,7 @@ try {
   await page.getByLabel("Object download origins").fill(fixtureOrigin);
   await page.getByLabel("Allow downloads from internal network addresses").check();
   await page.getByLabel("I independently verified the internal destinations and intend to allow them.").check();
-  page.once("dialog", dialog => dialog.accept());
-  await page.getByRole("button", { name: "Save LFS settings" }).click();
+  await confirmChange(page.getByRole("button", { name: "Save LFS settings" }), "Save LFS settings");
   await page.getByText("LFS settings saved.").waitFor();
   const sshCommit = sshRefs.find(ref => ref.kind === "branch" && ref.name === "main").commit;
   const sshDeployment = await page.evaluate(async ({ projectID, commit }) => {
