@@ -1374,6 +1374,9 @@ try {
   await waitFor(async () => {
     try { return (await readFile(join(publishedPath, "index.html"), "utf8")) === "<!doctype html><title>main</title>\n"; } catch { return false; }
   }, "replacement publication files");
+  // The filesystem switches before the dashboard refreshes the deployment.
+  // Wait for that refresh so it cannot invalidate the next Deploy review.
+  await liveRelease.getByText(mainCommit).waitFor();
   if ((await stat(publishedPath)).ino === firstDirectoryIdentity) throw new Error("replacement did not switch the live directory");
   const productionCard = page.getByRole("main");
   const beforeUnchanged = (await stat(publishedPath)).ino;
@@ -1712,22 +1715,92 @@ try {
   const blockedCreate = await blockedCreateResponse;
   if (blockedCreate.status() !== 409) throw new Error(`unknown SSH host was not blocked (${blockedCreate.status()})`);
   trace("unapproved SSH project creation blocked");
+  let implicitRetries = 0;
+  const countRetries = request => {
+    if (request.method() === "POST" && request.url().endsWith("/api/projects")) implicitRetries++;
+  };
+  page.on("request", countRetries);
   await page.getByRole("dialog", { name: "Verify this SSH host" }).getByRole("button", { name: "Cancel", exact: true }).click();
   await page.getByRole("link", { name: "SSH hosts", exact: true }).click();
   await page.waitForURL("**/dashboard/ssh-hosts");
+  let failHostRead;
+  const pendingHostRead = new Promise(resolve => { failHostRead = resolve; });
+  await page.route("**/api/ssh-hosts", async route => {
+    await pendingHostRead;
+    await route.fulfill({ status: 500, contentType: "text/plain", body: "PRIVATE HOST FAILURE" });
+  });
   await page.reload({ waitUntil: "domcontentloaded" });
   const hostTrust = page.getByRole("main").filter({ has: page.getByRole("heading", { name: "SSH host keys" }) });
+  try {
+    await hostTrust.getByText(/Loading SSH/).waitFor();
+  } finally {
+    failHostRead();
+  }
+  await hostTrust.getByRole("alert").waitFor();
+  if (await hostTrust.getByText(/PRIVATE HOST FAILURE|No SSH host warnings/).count()) throw new Error("failed host list exposed raw error or false empty state");
+  await page.unroute("**/api/ssh-hosts");
+  await page.reload({ waitUntil: "domcontentloaded" });
   await hostTrust.getByText(/SHA256:/).waitFor();
   if (!(await hostTrust.getByText(/Verify this fingerprint independently before approving it/).count())) throw new Error("host approval lacks independent verification warning");
   if (!(await hostTrust.getByText(/127\.0\.0\.1:18442/).count())) throw new Error("host warning lost host and port");
-  page.once("dialog", dialog => dialog.dismiss());
-  await page.getByRole("button", { name: "Approve verified host key" }).click();
+  await hostTrust.getByText("Unknown", { exact: true }).waitFor();
+  const fingerprint = await hostTrust.getByText(/SHA256:/).innerText();
+  const hostViewport = page.viewportSize();
+  await page.getByRole("button", { name: "Switch to dark theme" }).click();
+  await page.setViewportSize({ width: 360, height: 740 });
+  const reviewKey = hostTrust.getByRole("button", { name: "Review fingerprint" });
+  await reviewKey.press("Enter");
+  const trustDialog = page.getByRole("dialog", { name: "Approve SSH host key?" });
+  const confirmKey = trustDialog.getByRole("button", { name: "Approve verified host key" });
+  await assertModalDialog(trustDialog);
+  await trustDialog.getByText(fingerprint, { exact: true }).waitFor();
+  if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth || document.querySelector("dialog[open]").scrollWidth > innerWidth)) throw new Error("host review overflowed narrow viewport");
+  if (await confirmKey.isEnabled()) throw new Error("approval enabled without independent verification");
+  await page.keyboard.press("Escape");
   await hostTrust.getByText(/SHA256:/).waitFor();
   trace("SSH host approval cancellation verified");
-  page.once("dialog", dialog => dialog.accept());
-  await page.getByRole("button", { name: "Approve verified host key" }).click();
+  await page.setViewportSize(hostViewport);
+  await page.getByRole("button", { name: "Switch to light theme" }).click();
+  // Simulate an outdated read, but submit it to the real server for rejection.
+  const staleFingerprint = "SHA256:outdated-observation";
+  await page.route("**/api/ssh-hosts", async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.data[0].fingerprint = staleFingerprint;
+    json.data[0].warning = "SSH host key changed; verify the new fingerprint independently before approval";
+    await route.fulfill({ response, json });
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await hostTrust.getByText("Changed", { exact: true }).waitFor();
+  await reviewKey.click();
+  await trustDialog.getByText(staleFingerprint, { exact: true }).waitFor();
+  await page.unroute("**/api/ssh-hosts");
+  await trustDialog.getByRole("checkbox").check();
+  const staleApproval = page.waitForResponse(response => response.url().endsWith("/api/ssh-hosts/approve"));
+  await confirmKey.click();
+  if ((await staleApproval).status() !== 409) throw new Error("stale SSH approval not rejected");
+  await trustDialog.waitFor({ state: "hidden" });
+  await hostTrust.getByText(fingerprint, { exact: true }).waitFor();
+  await reviewKey.click();
+  if (await confirmKey.isEnabled()) throw new Error("verification carried over to replacement fingerprint");
+  await trustDialog.getByRole("checkbox").check();
+  await confirmKey.click();
   await hostTrust.getByText("No SSH host warnings.").waitFor();
   trace("SSH host approval confirmed");
+  await hostTrust.getByText("Trusted", { exact: true }).waitFor();
+  await hostTrust.getByRole("button", { name: "Revoke approval" }).click();
+  const revokeDialog = page.getByRole("dialog", { name: "Revoke SSH host approval?" });
+  await revokeDialog.getByText(fingerprint, { exact: true }).waitFor();
+  await revokeDialog.getByRole("button", { name: "Revoke approval" }).click();
+  await hostTrust.getByText("Revoked", { exact: true }).waitFor();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await hostTrust.getByText("Revoked", { exact: true }).waitFor();
+  await reviewKey.click();
+  await trustDialog.getByRole("checkbox").check();
+  await confirmKey.click();
+  await hostTrust.getByText("Trusted", { exact: true }).waitFor();
+  page.off("request", countRetries);
+  if (implicitRetries) throw new Error("host approval silently retried project creation");
   await page.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: "Projects", exact: true }).click();
   await page.waitForURL("**/dashboard/projects");
   await page.getByLabel("Project name").fill("SSH fixture site");
