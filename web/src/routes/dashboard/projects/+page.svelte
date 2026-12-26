@@ -143,6 +143,23 @@
 	let observedHost = $state<SshHost | null>(null);
 	let approvalError = $state('');
 	let approvalSubmitter: HTMLElement | undefined;
+	let creatorOpener = $state.raw<HTMLButtonElement | null>(null);
+	function openCreator(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
+		creatorOpener = event.currentTarget;
+	}
+	function closeCreator() {
+		if (busy || observedHost) return;
+		const opener = creatorOpener;
+		creatorOpener = null;
+		name = url = keyId = '';
+		approvalSubmitter = undefined;
+		resetFailure();
+		void tick().then(() => {
+			if (opener?.isConnected) opener.focus();
+			else document.getElementById('add-project')?.focus();
+		});
+	}
+	const creatorModal = modalAttachment(closeCreator, () => busy || !!observedHost, '#project-name');
 	function restoreApprovalFocus() {
 		const submitter = approvalSubmitter;
 		approvalSubmitter = undefined;
@@ -205,7 +222,7 @@
 	}
 	async function createProject(event: SubmitEvent) {
 		event.preventDefault();
-		if (busy) return;
+		if (busy || observedHost) return;
 		resetFailure();
 		url = url.trim();
 		if (/^https?:\/\/[^/]*@/i.test(url) || (/^https?:/i.test(url) && /[?#]/.test(url))) {
@@ -342,9 +359,10 @@
 				>{projects.length}</span
 			>{/if}
 		<button
+			id="add-project"
 			class="primary-action ml-auto gap-2"
-			onclick={() => document.getElementById('project-name')?.focus()}
-			><Plus size={17} />Add project</button
+			aria-haspopup="dialog"
+			onclick={openCreator}><Plus size={17} />Add project</button
 		>
 	</div>
 	<p class="sr-only">
@@ -386,6 +404,9 @@
 					projects for the selected repository key{/if}
 				<a class="underline" href="/dashboard/projects">Clear key filter</a>
 			</p>
+			{#if keysReadError && !creatorOpener}
+				{@render keyError()}
+			{/if}
 		{/if}
 		{#if filtered}<button
 				class="w-fit font-semibold text-(--accent) underline"
@@ -400,9 +421,16 @@
 		{/if}
 		{#if !projectsReadError}
 			{#if !projectsLoaded}<p role="status">Loading projects…</p>
-			{:else if !projects.length}<p>
-					{selectedKeyId ? 'No projects use this repository key.' : 'No projects yet.'}
-				</p>
+			{:else if !projects.length && selectedKeyId}
+				<p>No projects use this repository key.</p>
+			{:else if !projects.length}
+				<div class="surface grid justify-items-center gap-4 px-4 py-10 text-center">
+					<FolderGit2 size={28} class="text-(--accent)" />
+					<h3 class="text-lg font-semibold">No projects yet.</h3>
+					<button class="primary-action gap-2" aria-haspopup="dialog" onclick={openCreator}
+						><Plus size={17} />Add your first project</button
+					>
+				</div>
 			{:else}
 				{#if !deployments && !deploymentError}<p role="status">Loading deployments…</p>{/if}
 				{#if !visibleProjects.length && deployments}
@@ -471,18 +499,31 @@
 			{/if}
 		{/if}
 	</section>
-	<section class="creator surface mt-8 p-5 text-sm sm:p-6" aria-labelledby="creator-title">
+	{#if creatorOpener}
+		<dialog
+			{@attach creatorModal}
+			class="creator app-modal surface w-[min(100%-2rem,36rem)] p-5 text-left text-sm sm:p-6"
+			aria-labelledby="creator-title"
+		>
+			{@render projectForm()}
+		</dialog>
+	{/if}
+	{#snippet keyError()}
+		<p role="alert" class="feedback error">
+			{keysReadError}
+			<button type="button" class="text-link" onclick={() => sdk.resources.refresh()}
+				>Try again</button
+			>
+		</p>
+	{/snippet}
+	{#snippet projectForm()}
 		<h2 id="creator-title" class="flex items-center gap-2">
-			<FolderGit2 size={21} class="text-(--accent)" />Add a repository
+			<FolderGit2 size={21} class="text-(--accent)" />Add project
 		</h2>
 		<p class="mt-1 text-(--muted)">
 			Clone the repository now. Add a deployment later to publish it.
 		</p>
-		<form
-			class="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]"
-			onsubmit={createProject}
-			oninput={resetFailure}
-		>
+		<form class="mt-5 grid grid-cols-1 gap-4" onsubmit={createProject} oninput={resetFailure}>
 			<label
 				>Project name<input
 					id="project-name"
@@ -506,11 +547,11 @@
 					required
 				/></label
 			>
-			<p id="repository-help" class="-mt-2 text-(--muted) sm:col-start-2">
+			<p id="repository-help" class="-mt-2 text-(--muted)">
 				Use public HTTPS or SSH, including <code>git@example.com:team/docs.git</code>.
 			</p>
 			{#if origin.kind === 'ssh'}
-				<label class="sm:col-span-2"
+				<label
 					>SSH key
 					<select disabled={busy || !repositoryKeys.length} bind:value={keyId} required>
 						<option value=""
@@ -527,29 +568,30 @@
 							>{/each}
 					</select>
 				</label>
-				<p class="-mt-2 text-(--muted) sm:col-span-2">
+				<p class="-mt-2 text-(--muted)">
 					<a class="text-link" href="/dashboard/keys">Manage repository keys</a> or
 					<a class="text-link" href="/dashboard/ssh-hosts">review SSH host warnings</a>.
 				</p>
 			{/if}
-			{#if keysReadError && (origin.kind === 'ssh' || selectedKeyId)}
-				<p role="alert" class="feedback error sm:col-span-2">
-					{keysReadError}
-					<button type="button" class="text-link" onclick={() => sdk.resources.refresh()}
-						>Try again</button
-					>
-				</p>
+			{#if keysReadError && origin.kind === 'ssh'}
+				{@render keyError()}
 			{/if}
 			{#if error}
-				<div class="feedback error space-y-1 sm:col-span-2">
+				<div class="feedback error space-y-1">
 					<p role="alert">{error}</p>
 					{#if guidance}<p>{guidance}</p>{/if}
 				</div>
 			{/if}
-			<div class="actions sm:col-span-2">
+			<div class="actions">
 				{#if busy && !observedHost}<p role="status" class="text-(--muted)">
 						Cloning repository…
 					</p>{/if}
+				<button
+					type="button"
+					class="min-h-10 rounded-(--control-radius) border border-(--line) px-4 disabled:opacity-60"
+					onclick={closeCreator}
+					disabled={busy}>Cancel</button
+				>
 				<button
 					id="add-repository-button"
 					class="primary-action gap-2"
@@ -558,7 +600,7 @@
 				>
 			</div>
 		</form>
-	</section>
+	{/snippet}
 	{#if observedHost && pendingCreate}
 		<dialog
 			{@attach hostApprovalModal}
@@ -622,6 +664,7 @@
 	}
 	.creator label {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		min-width: 0;
 		gap: 6px;
 		font-weight: 700;
