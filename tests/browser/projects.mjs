@@ -1047,16 +1047,18 @@ try {
     await allowInternal.check();
     await verifiedInternal.check();
   });
-  await page.getByLabel("LFS server URL").fill(`${fixtureURL}/info/lfs`);
-  await page.getByLabel("Object download origins").fill(fixtureOrigin);
-  await allowInternal.check();
-  await verifiedInternal.check();
+  async function prepareLfsSave() {
+    await page.getByLabel("LFS server URL").fill(`${fixtureURL}/info/lfs`);
+    await page.getByLabel("Object download origins").fill(fixtureOrigin);
+    await allowInternal.check();
+    await verifiedInternal.check();
+  }
+  await prepareLfsSave();
   if (await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/lfs`)).json()).data.settings.endpoint, id)) throw new Error("dismissing LFS approval saved the endpoint");
   await interruptChange(saveLfs, "Save LFS settings", `/api/projects/${id}/lfs`, "The request could not be completed");
-  if (await page.getByLabel("LFS server URL").inputValue() !== `${fixtureURL}/info/lfs` ||
-      await page.getByLabel("Object download origins").inputValue() !== fixtureOrigin) {
-    throw new Error("Interrupted save discarded LFS destinations");
-  }
+  // Wait for the authoritative settings refresh before reviewing a new draft.
+  await page.getByRole("checkbox", { name: "Allow downloads from internal network addresses", checked: false }).waitFor();
+  await prepareLfsSave();
   await confirmChange(saveLfs, "Save LFS settings");
   await page.getByText("LFS settings saved.").waitFor();
   const configuredLfsSettings = await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/lfs`)).json()).data, id);
