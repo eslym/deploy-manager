@@ -13,6 +13,9 @@
 }
 
 :root {
+	color-scheme: light;
+	background: var(--bg);
+	color: var(--fg);
 	--bg: #f7f8f9;
 	--paper: #fff;
 	--fg: #19211f;
@@ -49,16 +52,10 @@
 	--gold: #3d321f;
 	--warn: #edbe71;
 	--bar: #47a87f;
-}
-
-:root[data-theme='dark']:has(.dashboard) {
 	color-scheme: dark;
 }
 
-.dashboard {
-	min-height: 100dvh;
-	background: var(--bg);
-	color: var(--fg);
+.sveltekit-root {
 	font:
 		16px/1.5 Inter,
 		sans-serif;
@@ -101,6 +98,58 @@
 
 	:where(svg) {
 		flex: none;
+	}
+
+	.surface {
+		border: 1px solid var(--line);
+		border-radius: var(--card-radius);
+		background: var(--paper);
+		box-shadow: var(--shadow);
+	}
+
+	.primary-action {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 40px;
+		padding: 0 16px;
+		border-radius: var(--control-radius);
+		background: var(--primary);
+		color: white;
+		font-size: 14px;
+		font-weight: 500;
+	}
+
+	.primary-action:hover:not(:disabled) {
+		background: #135c49;
+	}
+
+	.primary-action:disabled {
+		cursor: not-allowed;
+		opacity: 0.65;
+	}
+
+	.text-link {
+		color: var(--accent);
+		text-decoration: underline;
+		text-underline-offset: 3px;
+	}
+
+	.feedback {
+		padding: 12px 16px;
+		border-radius: var(--control-radius);
+		background: var(--soft);
+		color: var(--ok);
+	}
+
+	.feedback.warning {
+		background: var(--gold);
+		color: var(--warn);
+	}
+
+	.feedback.error {
+		background: var(--rose);
+		color: var(--err);
 	}
 
 	/* Map existing screens to theme tokens until each screen migrates. */

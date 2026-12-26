@@ -1,5 +1,4 @@
 @import 'tailwindcss';
-@import './dashboard.css';
 
 :root {
 	font-family:
@@ -10,8 +9,6 @@
 		BlinkMacSystemFont,
 		'Segoe UI',
 		sans-serif;
-	color: #1c2b20;
-	background: #f4f6f2;
 	font-synthesis: none;
 	text-rendering: optimizeLegibility;
 }
@@ -33,6 +30,7 @@ body {
 }
 
 .app-modal {
+	border-radius: 16px;
 	position: fixed;
 	inset: 0;
 	margin: auto;
@@ -42,4 +40,5 @@ body {
 
 .app-modal::backdrop {
 	background: rgb(20 31 23 / 55%);
+	backdrop-filter: blur(4px);
 }

@@ -340,7 +340,7 @@ try {
   }
   await page.getByRole("link", { name: "Return to start" }).click();
   await page.getByRole("link", { name: "Sign in" }).waitFor({ state: "visible", timeout: 30000 });
-  await page.getByRole("link", { name: "Open administrator setup" }).click();
+  await page.getByRole("link", { name: "Open administrator setup" }).press("Enter");
   await page.getByLabel("Password").waitFor({ state: "visible", timeout: 30000 });
   if (new URL(page.url()).hash) throw new Error("client navigation restored the setup grant in the URL");
   if (pageCryptoLoads !== 0) throw new Error("OPAQUE WASM bundle was loaded before registration began");
@@ -449,6 +449,39 @@ try {
   if (unauthOutcome.status !== 401 || unauthOutcome.body.code !== "auth.session_required" || unauthOutcome.body.data !== null) throw new Error(`direct unauthenticated session read returned an unexpected outcome: ${JSON.stringify(unauthOutcome)}`);
   if (authCryptoAssets.length) throw new Error("dashboard/login loaded OPAQUE before an authentication attempt");
 
+  // Hold the SPA out of the picture: the shell itself must paint the saved palette.
+  const shellPage = await authContext.newPage();
+  await shellPage.route("**/*.js", route => route.abort());
+  for (const theme of ["light", "dark"]) {
+    await authPage.evaluate(value => localStorage.setItem("theme", value), theme);
+    await shellPage.goto(secureOrigin);
+    const canvas = await shellPage.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+    if (canvas !== (theme === "dark" ? "rgb(16, 21, 21)" : "rgb(247, 248, 249)"))
+      throw new Error(`Wrong ${theme} canvas before SPA startup: ${canvas}`);
+    for (const width of [1280, 320]) {
+      await authPage.setViewportSize({ width, height: 800 });
+      await authPage.goto(secureOrigin);
+      const signIn = authPage.getByRole("link", { name: "Sign in" });
+      await signIn.waitFor();
+      if (await authPage.evaluate(() => getComputedStyle(document.documentElement).colorScheme) !== theme)
+        throw new Error(`Landing page lost ${theme} theme at ${width}px`);
+      await assertFitsViewport(authPage, "Landing page");
+      await authPage.keyboard.press("Tab");
+      if (!await signIn.evaluate(node => node.matches(":focus-visible") && parseFloat(getComputedStyle(node).outlineWidth) >= 2))
+        throw new Error("Sign in lacks visible keyboard focus");
+      await authPage.keyboard.press("Tab");
+      if (!await authPage.getByRole("link", { name: "Open administrator setup" }).evaluate(node => node.matches(":focus-visible")))
+        throw new Error("Setup link missing from keyboard navigation");
+    }
+  }
+  await shellPage.close();
+  await authPage.keyboard.press("Shift+Tab");
+  await authPage.keyboard.press("Enter");
+  await authPage.getByLabel("Password").waitFor();
+  if (authCryptoAssets.length || await authPage.evaluate(() => getComputedStyle(document.documentElement).colorScheme !== "dark"))
+    throw new Error("Public navigation loaded crypto or lost the saved theme");
+  await authPage.setViewportSize({ width: 1280, height: 800 });
+
   await authPage.getByLabel("Password").fill("Wrong password 2026!");
   await authPage.getByRole("button", { name: "Sign in" }).click();
   await authPage.getByText("Sign-in failed. Check your password and try again.").waitFor({ timeout: 30000 });
@@ -497,6 +530,7 @@ try {
   await authPage.getByLabel("Password").fill(testPassword);
   await authPage.getByRole("button", { name: "Sign in" }).click();
   await authPage.getByText(/signed in/).waitFor({ timeout: 30000 });
+  await authPage.getByRole("button", { name: "Switch to light theme" }).press("Enter");
   await authPage.waitForTimeout(1200);
   const staleAuthChange = await authPage.evaluate(async () => (await fetch("/opaque/password/change/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value: "AA" }) })).status);
   if (staleAuthChange !== 401) throw new Error(`password change accepted stale OPAQUE authentication (${staleAuthChange})`);
