@@ -4,6 +4,13 @@ export type Ref = { kind: 'branch' | 'tag'; name: string; commit: string };
 
 export const refKey = (ref: Ref) => `${ref.kind}:${ref.name}`;
 
+export function formatRefsError(cause: unknown, refsLoaded: boolean, action: 'load' | 'refresh') {
+	const message = cause instanceof Error ? cause.message : `Could not ${action} targets.`;
+	return refsLoaded
+		? `${message} Refresh and try again. Your current branches and tags are still shown.`
+		: message;
+}
+
 export function targetInput(
 	refs: Ref[],
 	selection: string,

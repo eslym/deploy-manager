@@ -12,7 +12,10 @@
 		<h1>Manage deployments and releases</h1>
 		<p class="text-(--muted)">Sign in to review your projects and publish releases.</p>
 		<a class="primary-action" href="/login">Sign in</a>
-		<a class="text-link" href="/register">Open administrator setup</a>
+		<p class="text-(--muted)">
+			First time here? Open the link printed by <code>deploy-manager setup</code>.
+			<a class="text-link" href="/register">Administrator setup instructions</a>
+		</p>
 	</section>
 </main>
 

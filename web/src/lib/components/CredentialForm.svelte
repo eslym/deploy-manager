@@ -9,24 +9,24 @@
 	let flow = $derived(createCredentialFlow(purpose));
 	let registration = $derived(purpose === 'registration');
 	let title = $derived(registration ? 'Create administrator' : 'Recover administrator');
-	let link = $derived(registration ? 'setup' : 'recovery');
-	let grantAvailable = $derived(hasGrant && setupGrant.ready);
+	let grantPresent = $derived(hasGrant && flow.hasGrant());
+	let grantAvailable = $derived(grantPresent && setupGrant.ready);
 	let failure = $derived(
-		!flow.state.pending && !flow.state.complete && (!hasGrant || !!flow.state.statusMessage)
+		!flow.state.pending && !flow.state.complete && (!grantPresent || !!flow.state.statusMessage)
 	);
 	let statusMessage = $derived(
 		flow.state.statusMessage ||
-			(!hasGrant
-				? `This ${link} link is incomplete. Ask an administrator to issue a new one.`
+			(!grantPresent
+				? flow.incomplete
 				: !grantAvailable
-					? `Securing your ${link} link…`
+					? `Securing your ${flow.link} link…`
 					: registration
 						? 'Choose a password for the administrator account.'
 						: 'Choose a new password for the administrator account.')
 	);
 
 	afterNavigate((navigation) => {
-		flow.sanitizeURL(
+		void flow.sanitizeURL(
 			navigation.to?.url,
 			(url) => goto(url, { replace: true, shallow: true }),
 			() => window.location.href

@@ -409,7 +409,8 @@ try {
   }
   await page.getByRole("link", { name: "Return to start" }).click();
   await page.getByRole("link", { name: "Sign in" }).waitFor({ state: "visible", timeout: 30000 });
-  await page.getByRole("link", { name: "Open administrator setup" }).press("Enter");
+  await page.getByText(/deploy-manager setup/).waitFor();
+  await page.getByRole("link", { name: "Administrator setup instructions" }).press("Enter");
   await page.getByLabel("Password").waitFor({ state: "visible", timeout: 30000 });
   if (new URL(page.url()).hash) throw new Error("client navigation restored the setup grant in the URL");
   if (pageCryptoLoads !== 0) throw new Error("OPAQUE WASM bundle was loaded before registration began");
@@ -541,7 +542,7 @@ try {
       if (!await signIn.evaluate(node => node.matches(":focus-visible") && parseFloat(getComputedStyle(node).outlineWidth) >= 2))
         throw new Error("Sign in lacks visible keyboard focus");
       await authPage.keyboard.press("Tab");
-      if (!await authPage.getByRole("link", { name: "Open administrator setup" }).evaluate(node => node.matches(":focus-visible")))
+      if (!await authPage.getByRole("link", { name: "Administrator setup instructions" }).evaluate(node => node.matches(":focus-visible")))
         throw new Error("Setup link missing from keyboard navigation");
       await authPage.keyboard.press("Shift+Tab");
       await authPage.keyboard.press("Enter");

@@ -32,6 +32,23 @@ beforeEach(() => {
 });
 
 describe('registration flow', () => {
+	it.each(['rejected', 'unchanged'])('fails closed when URL cleanup is %s', async (failure) => {
+		const flow = createCredentialFlow('registration');
+		const url = new URL('https://manager.test/register#private-grant');
+		flow.intakeGrant(url.hash.slice(1));
+		await flow.sanitizeURL(
+			url,
+			async () => {
+				if (failure === 'rejected') throw new Error(url.href);
+			},
+			() => url.href
+		);
+		expect(flow.state.statusMessage).toContain('deploy-manager setup');
+		expect(flow.state.statusMessage).not.toContain('private-grant');
+		expect(flow.hasGrant()).toBe(false);
+		expect(setupGrant.ready).toBe(false);
+	});
+
 	it('intakes the fragment through the flow-owned interface', () => {
 		createCredentialFlow('registration').intakeGrant('grant-value');
 		expect(setupGrant.value).toBe('grant-value');

@@ -21,7 +21,7 @@
 
 	import DeploymentTarget from '#lib/components/DeploymentTarget.svelte';
 	import PublicationFolder from '#lib/components/PublicationFolder.svelte';
-	import { targetInput, targetKey, type Ref } from '#lib/deployment-target.js';
+	import { formatRefsError, targetInput, targetKey, type Ref } from '#lib/deployment-target.js';
 	type Project = { id: string; name: string; lastFetched: string | null };
 	let projectId = $derived(page.params.id);
 	let deploymentId = $derived(page.params.deploymentId);
@@ -145,10 +145,7 @@
 			refreshActiveReads();
 		} catch (cause) {
 			if (controller.signal.aborted) return;
-			const message = cause instanceof Error ? cause.message : 'Could not refresh targets.';
-			refsError = refsLoaded
-				? `${message} Refresh and try again. Your current branches and tags are still shown.`
-				: message;
+			refsError = formatRefsError(cause, refsLoaded, 'refresh');
 		} finally {
 			if (refreshController === controller) {
 				refreshController = undefined;
@@ -427,10 +424,7 @@
 					onValue: (value, cause) => {
 						if (!current()) return;
 						if (cause) {
-							const message = cause instanceof Error ? cause.message : 'Could not load targets.';
-							refsError = refsLoaded
-								? `${message} Refresh and try again. Your current branches and tags are still shown.`
-								: message;
+							refsError = formatRefsError(cause, refsLoaded, 'load');
 							return;
 						}
 						refs = value!;

@@ -8,6 +8,20 @@ import { tmpdir } from "node:os";
 import { chromium } from "playwright";
 import { assertFitsViewport } from "./viewport.mjs";
 
+async function withMobileDark(page, check) {
+  const viewport = page.viewportSize();
+  const previous = await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme);
+  const toggle = theme => page.getByRole("button", { name: `Switch to ${theme} theme` });
+  try {
+    if (previous !== "dark") await toggle("dark").press("Enter");
+    await page.setViewportSize({ width: 360, height: 740 });
+    await check();
+  } finally {
+    await page.setViewportSize(viewport);
+    if (previous !== "dark") await toggle(previous).press("Enter");
+  }
+}
+
 const root = new URL("../../", import.meta.url).pathname;
 const dir = await mkdtemp(join(tmpdir(), "deploy-manager-project-browser-"));
 const executable = join(dir, "deploy-manager");
@@ -461,34 +475,30 @@ async function assertPostApprovalCreateFailure(page, origin, hostChanges = false
     await page.getByLabel("Project name").fill("Approved host project");
     await page.getByLabel("Repository URL").fill(url);
     await page.getByLabel("SSH key").selectOption("fixture-key");
-    if (hostChanges) {
-      await page.getByRole("button", { name: "Switch to dark theme" }).press("Enter");
-      await page.setViewportSize({ width: 360, height: 740 });
-    }
-    await page.getByRole("button", { name: "Add repository" }).press("Enter");
-    const verification = page.getByRole("dialog", { name: "Verify this SSH host" });
-    for (const value of [host, "2222", fingerprint]) await verification.getByText(value, { exact: true }).waitFor();
-    await assertFitsViewport(page, "SSH verification", verification);
-    if (!await verification.getAttribute("aria-describedby")) throw new Error("SSH verification lacks independent verification guidance");
-    await page.getByRole("dialog").getByRole("button", { name: /Approve/ }).click();
-    if (hostChanges) {
-      await page.getByRole("dialog").getByText("SHA256:changed-after-approval", { exact: true }).waitFor();
-      if (approvals !== 1 || creations !== 2) throw new Error("changed host was approved or repository retried before reviewing its new fingerprint");
+    if (hostChanges) await withMobileDark(page, verifyHost);
+    else await verifyHost();
+    async function verifyHost() {
+      await page.getByRole("button", { name: "Add repository" }).press("Enter");
+      const verification = page.getByRole("dialog", { name: "Verify this SSH host" });
+      for (const value of [host, "2222", fingerprint]) await verification.getByText(value, { exact: true }).waitFor();
+      await assertFitsViewport(page, "SSH verification", verification);
+      if (!await verification.getAttribute("aria-describedby")) throw new Error("SSH verification lacks independent verification guidance");
       await page.getByRole("dialog").getByRole("button", { name: /Approve/ }).click();
-    } else {
-      await page.getByRole("dialog").waitFor({ state: "detached" });
-      const failure = await page.getByRole("alert").innerText();
-      if (failure !== "Repository authentication failed.") throw new Error(`successful host approval masked the repository failure: ${failure}`);
-      await page.waitForFunction(() => document.activeElement?.id === "add-repository-button");
-      if (approvals !== 1 || creations !== 2) throw new Error("unexpected request sequence after approved-host repository failure");
-      if (await page.getByLabel("Project name").inputValue() !== "Approved host project" || await page.getByLabel("Repository URL").inputValue() !== url || await page.getByLabel("SSH key").inputValue() !== "fixture-key") throw new Error("repository failure after approval cleared the project form");
-      await page.getByText(/selected SSH key has read access/i).waitFor();
-      await page.getByRole("button", { name: "Retry clone" }).press("Enter");
-    }
-    await page.waitForURL("**/dashboard/projects/ssh-approved-retry");
-    if (hostChanges) {
-      await page.setViewportSize({ width: 1280, height: 900 });
-      await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
+      if (hostChanges) {
+        await page.getByRole("dialog").getByText("SHA256:changed-after-approval", { exact: true }).waitFor();
+        if (approvals !== 1 || creations !== 2) throw new Error("changed host was approved or repository retried before reviewing its new fingerprint");
+        await page.getByRole("dialog").getByRole("button", { name: /Approve/ }).click();
+      } else {
+        await page.getByRole("dialog").waitFor({ state: "detached" });
+        const failure = await page.getByRole("alert").innerText();
+        if (failure !== "Repository authentication failed.") throw new Error(`successful host approval masked the repository failure: ${failure}`);
+        await page.waitForFunction(() => document.activeElement?.id === "add-repository-button");
+        if (approvals !== 1 || creations !== 2) throw new Error("unexpected request sequence after approved-host repository failure");
+        if (await page.getByLabel("Project name").inputValue() !== "Approved host project" || await page.getByLabel("Repository URL").inputValue() !== url || await page.getByLabel("SSH key").inputValue() !== "fixture-key") throw new Error("repository failure after approval cleared the project form");
+        await page.getByText(/selected SSH key has read access/i).waitFor();
+        await page.getByRole("button", { name: "Retry clone" }).press("Enter");
+      }
+      await page.waitForURL("**/dashboard/projects/ssh-approved-retry");
     }
     if (approvals !== (hostChanges ? 2 : 1) || creations !== 3) throw new Error("repository retry did not follow the current host approval");
   } finally {
@@ -1170,25 +1180,22 @@ try {
   await page.getByLabel("Publication folder").fill("production-site");
   const pathPreview = page.getByText(`Full path: ${publishedPath}`, { exact: true });
   await pathPreview.waitFor();
-  const deploymentViewport = page.viewportSize();
   await assertFitsViewport(page, "Desktop deployment creation", pathPreview);
-  await page.getByRole("button", { name: "Switch to dark theme" }).press("Enter");
-  await page.setViewportSize({ width: 360, height: 740 });
-  await assertFitsViewport(page, "Mobile deployment creation", pathPreview);
-  try { await page.locator('option[value="branch:feature/search"]').waitFor({ state: "attached" }); } catch {
-    const options = await page.locator("form select").first().innerHTML();
-    const cached = await page.evaluate(async projectID => (await (await fetch(`/api/projects/${projectID}/refs`)).json()).data, id);
-    throw new Error(`deployment targets missing feature branch: ${options}; cached refs: ${JSON.stringify(cached)}`);
-  }
   const picker = page.locator("form select");
-  await picker.selectOption("commit");
-  await page.getByLabel("Full commit ID").fill("abcdef");
-  await page.getByText(/Enter all 40 hexadecimal/).waitFor();
   const createDeployment = page.getByRole("button", { name: "Create deployment" });
-  if (await createDeployment.isEnabled()) throw new Error("short commit ID enabled publication");
-  await assertFitsViewport(page, "Commit validation");
-  await page.setViewportSize(deploymentViewport);
-  await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
+  await withMobileDark(page, async () => {
+    await assertFitsViewport(page, "Mobile deployment creation", pathPreview);
+    try { await page.locator('option[value="branch:feature/search"]').waitFor({ state: "attached" }); } catch {
+      const options = await page.locator("form select").first().innerHTML();
+      const cached = await page.evaluate(async projectID => (await (await fetch(`/api/projects/${projectID}/refs`)).json()).data, id);
+      throw new Error(`deployment targets missing feature branch: ${options}; cached refs: ${JSON.stringify(cached)}`);
+    }
+    await picker.selectOption("commit");
+    await page.getByLabel("Full commit ID").fill("abcdef");
+    await page.getByText(/Enter all 40 hexadecimal/).waitFor();
+    if (await createDeployment.isEnabled()) throw new Error("short commit ID enabled publication");
+    await assertFitsViewport(page, "Commit validation");
+  });
   await picker.selectOption("branch:feature/search");
   await page.getByText(/Creating a deployment queues publication/).waitFor();
   const deploymentResponse = page.waitForResponse(response => response.url().endsWith("/api/deployments") && response.request().method() === "POST");
@@ -1514,12 +1521,10 @@ try {
   await page.getByText("From: branch:feature/search", { exact: true }).waitFor();
   await page.getByText("To: branch:main", { exact: true }).waitFor();
   await assertFitsViewport(page, "Desktop target change");
-  await page.getByRole("button", { name: "Switch to dark theme" }).press("Enter");
-  await page.setViewportSize({ width: 360, height: 740 });
-  await assertFitsViewport(page, "Mobile target change", liveRelease);
-  await assertFitsViewport(page, "Live commit", liveRelease.getByText(featureCommit));
-  await page.setViewportSize(deploymentViewport);
-  await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
+  await withMobileDark(page, async () => {
+    await assertFitsViewport(page, "Mobile target change", liveRelease);
+    await assertFitsViewport(page, "Live commit", liveRelease.getByText(featureCommit));
+  });
   const targetUpdate = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/target`));
   await page.getByRole("button", { name: "Change target" }).press("Enter");
   if ((await targetUpdate).status() !== 202) throw new Error("changing the deployment branch did not queue publication");
@@ -2270,18 +2275,15 @@ try {
   await commitCard.getByLabel(/Publication folder/i).fill("ssh-readable-site");
   const moveReview = commitCard.getByRole("dialog", { name: /move/i });
   const reviewMove = commitCard.getByRole("button", { name: /Review move/i });
-  const moveViewport = page.viewportSize();
-  await page.getByRole("button", { name: "Switch to dark theme" }).press("Enter");
-  await page.setViewportSize({ width: 360, height: 740 });
-  await reviewMove.press("Enter");
-  await moveReview.waitFor();
-  await assertModalDialog(moveReview);
-  await assertFitsViewport(page, "Mobile publication move", moveReview);
-  await page.keyboard.press("Escape");
-  await moveReview.waitFor({ state: "detached" });
-  if (!await reviewMove.evaluate(node => node === document.activeElement)) throw new Error("Escape did not return focus to Review move");
-  await page.setViewportSize(moveViewport);
-  await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
+  await withMobileDark(page, async () => {
+    await reviewMove.press("Enter");
+    await moveReview.waitFor();
+    await assertModalDialog(moveReview);
+    await assertFitsViewport(page, "Mobile publication move", moveReview);
+    await page.keyboard.press("Escape");
+    await moveReview.waitFor({ state: "detached" });
+    if (!await reviewMove.evaluate(node => node === document.activeElement)) throw new Error("Escape did not return focus to Review move");
+  });
   await commitCard.getByRole("button", { name: /Review move/i }).click();
   await moveReview.waitFor();
   await assertFitsViewport(page, "Desktop publication move", moveReview);

@@ -2,25 +2,37 @@ import {
 	beginSetupGrantSanitizing,
 	clearSetupGrant,
 	getSetupGrant,
-	markSetupGrantReady
+	markSetupGrantReady,
+	rememberSetupGrant,
+	setupGrant
 } from './setup-grant.svelte.js';
-import { rememberSetupGrant } from './setup-grant.svelte.js';
 import { sdk, serverErrorCode } from './sdk/index.js';
 
 export class CredentialFlowError extends Error {}
 
-export function createCredentialFlow(purpose: 'registration' | 'recovery') {
+const labels = {
+	registration: { name: 'Registration', link: 'setup', command: 'deploy-manager setup' },
+	recovery: { name: 'Recovery', link: 'recovery', command: 'deploy-manager recover' }
+};
+
+type Purpose = keyof typeof labels;
+
+export function createCredentialFlow(purpose: Purpose) {
+	const { link, command } = labels[purpose];
+	const incomplete = `This ${link} link is incomplete. Run ${command} on the server and open the full link it prints.`;
 	const state = $state({ pending: false, complete: false, statusMessage: '' });
 
 	return {
 		state,
+		link,
+		incomplete,
 		hasGrant() {
 			return Boolean(getSetupGrant());
 		},
 		intakeGrant(fragment: string) {
 			if (fragment) rememberSetupGrant(fragment);
 		},
-		sanitizeURL(
+		async sanitizeURL(
 			target: URL | undefined,
 			navigate: (url: URL) => Promise<unknown>,
 			currentURL: () => string
@@ -35,19 +47,29 @@ export function createCredentialFlow(purpose: 'registration' | 'recovery') {
 
 			const cleanURL = new URL(target);
 			cleanURL.hash = '';
-			void navigate(cleanURL)
-				.then(() => {
-					if (currentURL() === cleanURL.href) markSetupGrantReady();
-					else clearSetupGrant();
-				})
-				.catch(clearSetupGrant);
+			state.statusMessage = '';
+			try {
+				await navigate(cleanURL);
+				if (currentURL() === cleanURL.href) {
+					markSetupGrantReady();
+					return;
+				}
+			} catch {
+				// Never display navigation errors: they may contain the original link.
+			}
+			clearSetupGrant();
+			state.statusMessage = `Could not secure this ${link} link. Do not share the URL. Close this tab and run ${command} to get a new link.`;
 		},
 		async submit(passwordField: HTMLInputElement) {
 			if (state.pending || state.complete) return;
+			if (setupGrant.sanitizing) {
+				passwordField.value = '';
+				return;
+			}
 			const grant = getSetupGrant();
 			if (!grant) {
 				passwordField.value = '';
-				state.statusMessage = `This ${purpose === 'registration' ? 'setup' : 'recovery'} link is incomplete. Ask an administrator to issue a new one.`;
+				state.statusMessage = incomplete;
 				return;
 			}
 			let password = passwordField.value;
@@ -86,7 +108,7 @@ export function createCredentialFlow(purpose: 'registration' | 'recovery') {
 export async function registerCredential(
 	password: string,
 	grant: string,
-	purpose: 'registration' | 'recovery'
+	purpose: Purpose
 ) {
 	try {
 		const opaque = await import('@serenity-kit/opaque');
@@ -110,7 +132,7 @@ export async function registerCredential(
 			response.transaction.length === 0
 		) {
 			throw new CredentialFlowError(
-				`${purpose === 'registration' ? 'Registration' : 'Recovery'} could not be completed. Ask an administrator for a new ${purpose === 'registration' ? 'setup' : 'recovery'} link.`
+				`${labels[purpose].name} could not be completed. Ask an administrator for a new ${labels[purpose].link} link.`
 			);
 		}
 		const finish = opaque.client.finishRegistration({
@@ -135,20 +157,17 @@ export async function registerCredential(
 	}
 }
 
-async function send<T>(
-	request: () => Promise<{ data: T }>,
-	purpose: 'registration' | 'recovery'
-): Promise<T> {
+async function send<T>(request: () => Promise<{ data: T }>, purpose: Purpose): Promise<T> {
 	try {
 		return (await request()).data;
 	} catch (error) {
 		if (serverErrorCode(error) === 'auth.registration_expired') {
 			throw new CredentialFlowError(
-				`This ${purpose === 'registration' ? 'setup' : 'recovery'} link is invalid, has expired or was already used. Ask an administrator for a new one.`
+				`This ${labels[purpose].link} link is invalid, has expired or was already used. Ask an administrator for a new one.`
 			);
 		}
 		throw new CredentialFlowError(
-			`${purpose === 'registration' ? 'Registration' : 'Recovery'} could not be completed. Check your connection and try again.`
+			`${labels[purpose].name} could not be completed. Check your connection and try again.`
 		);
 	}
 }

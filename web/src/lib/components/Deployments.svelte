@@ -10,7 +10,7 @@
 	import type { Deployment } from '#lib/sdk/deployments.js';
 	import LatestJob from './LatestJob.svelte';
 
-	import { targetInput, type Ref } from '#lib/deployment-target.js';
+	import { formatRefsError, targetInput, type Ref } from '#lib/deployment-target.js';
 	import DeploymentTarget from './DeploymentTarget.svelte';
 	let { projectId, onCount }: { projectId: string; onCount: (count: number | null) => void } =
 		$props();
@@ -103,10 +103,7 @@
 			await sdk.projects.refresh(projectId, controller.signal);
 		} catch (cause) {
 			if (controller.signal.aborted) return;
-			const message = cause instanceof Error ? cause.message : 'Could not refresh targets.';
-			refsError = refsLoaded
-				? `${message} Refresh and try again. Your current branches and tags are still shown.`
-				: message;
+			refsError = formatRefsError(cause, refsLoaded, 'refresh');
 		} finally {
 			if (refreshController === controller) {
 				refreshController = undefined;
@@ -157,10 +154,7 @@
 				onValue: (cachedRefs, cause) => {
 					if (!current()) return;
 					if (cause) {
-						const message = cause instanceof Error ? cause.message : 'Could not load targets.';
-						refsError = refsLoaded
-							? `${message} Refresh and try again. Your current branches and tags are still shown.`
-							: message;
+						refsError = formatRefsError(cause, refsLoaded, 'load');
 						return;
 					}
 					refs = cachedRefs!;
