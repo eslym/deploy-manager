@@ -1,8 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">
   <title>Deploy Manager</title>
-  <path fill="#135c49" d="M1 23 18 14l17 9-17 10z"/>
-  <g stroke="#fff" stroke-width="1.7" stroke-linejoin="round">
-    <path fill="#38a780" d="m0 17 18-10 18 10-18 10z"/>
-    <path fill="#16684e" d="m0 11 18-10 18 10-18 10z"/>
-  </g>
+  <!-- Offset the diamond edges by 0.85 units to leave transparent 1.7-unit gaps. -->
+  <path fill="#135c49" d="M1 23 5.12 20.82 18 27.97 30.88 20.82 35 23 18 33Z"/>
+  <path fill="#38a780" d="M1.75 17 5.4 14.97 18 21.97 30.6 14.97 34.25 17 18 26.03Z"/>
+  <path fill="#16684e" d="M1.75 11 18 1.97 34.25 11 18 20.03Z"/>
 </svg>

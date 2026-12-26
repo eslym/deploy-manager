@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { copyFile, mkdtemp, rm, chmod, readFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { assertFitsViewport } from "./viewport.mjs";
+import { checkBrand, checkFavicons } from "./brand.mjs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { request as httpsRequest } from "node:https";
@@ -60,6 +61,7 @@ async function checkCredentialForm(context, link, title, action) {
       await field.waitFor();
       await probe.getByRole("heading", { name: title }).waitFor();
       await compareCredentialFields(field, width, title);
+      await checkBrand(probe);
       if (new URL(probe.url()).hash || await field.evaluate(node => getComputedStyle(node).colorScheme) !== theme)
         throw new Error(`${title} lost theme or retained fragment`);
       await probe.keyboard.press("Tab");
@@ -409,6 +411,7 @@ try {
   }
   await page.getByRole("link", { name: "Return to start" }).click();
   await page.getByRole("link", { name: "Sign in" }).waitFor({ state: "visible", timeout: 30000 });
+  await checkFavicons(page);
   await page.getByText(/deploy-manager setup/).waitFor();
   await page.getByRole("link", { name: "Administrator setup instructions" }).press("Enter");
   await page.getByLabel("Password").waitFor({ state: "visible", timeout: 30000 });
@@ -537,6 +540,7 @@ try {
       await signIn.waitFor();
       if (await authPage.evaluate(() => getComputedStyle(document.documentElement).colorScheme) !== theme)
         throw new Error(`Landing page lost ${theme} theme at ${width}px`);
+      await checkBrand(authPage);
       await assertFitsViewport(authPage, "Landing page");
       await authPage.keyboard.press("Tab");
       if (!await signIn.evaluate(node => node.matches(":focus-visible") && parseFloat(getComputedStyle(node).outlineWidth) >= 2))
@@ -550,6 +554,7 @@ try {
       await password.waitFor();
       await assertFitsViewport(authPage, "Sign in");
       await compareCredentialFields(password, width, "Sign in");
+      await checkBrand(authPage);
       if (await password.evaluate(node => getComputedStyle(node).colorScheme) !== theme ||
           await password.getAttribute("autocomplete") !== "current-password")
         throw new Error(`Sign-in theme or autocomplete lost at ${width}px`);
@@ -655,11 +660,17 @@ try {
   await authPage.getByText(/Project not found|This project no longer exists/i).waitFor({ timeout: 30000 });
   if (!await authPage.evaluate(async () => (await document.fonts.load("700 16px Inter")).length > 0)) throw new Error("dashboard font unavailable");
   const button = name => authPage.getByRole("button", { name, exact: true });
+  await checkBrand(authPage);
+  await authPage.setViewportSize({ width: 320, height: 800 });
+  await checkBrand(authPage);
+  await authPage.setViewportSize({ width: 1280, height: 800 });
   await button("Switch to dark theme").click({ timeout: 5000 });
   await authPage.reload();
   await button("Switch to light theme").waitFor();
   if (await authPage.evaluate(() => getComputedStyle(document.documentElement).colorScheme !== "dark")) throw new Error("dark theme lost on reload");
+  await checkBrand(authPage);
   await authPage.setViewportSize({ width: 320, height: 800 });
+  await checkBrand(authPage);
   const menu = button("Menu");
   await menu.press("Enter");
   const keys = authPage.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: "Repository keys" });
@@ -827,6 +838,8 @@ try {
     for (const width of [1280, 320]) {
       await authPage.setViewportSize({ width, height: 800 });
       await assertFitsViewport(authPage, "Change password");
+      // The standalone account screen only displays the brand in the tab.
+      await checkFavicons(authPage);
     }
     if (theme === "light") {
       await backToDashboard.press("Enter");

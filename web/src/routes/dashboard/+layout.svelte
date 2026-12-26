@@ -103,21 +103,7 @@
 				href="/dashboard"
 				aria-current={page.url.pathname === '/dashboard' ? 'page' : undefined}
 			>
-				<svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true">
-					<path fill="#135c49" d="M1 23 18 14l17 9-17 10z" />
-					<path
-						fill="#38a780"
-						stroke="var(--paper)"
-						stroke-width="1.7"
-						d="m0 17 18-10 18 10-18 10z"
-					/>
-					<path
-						fill="#16684e"
-						stroke="var(--paper)"
-						stroke-width="1.7"
-						d="m0 11 18-10 18 10-18 10z"
-					/>
-				</svg>
+				<img src="/favicon.svg" width="34" height="34" alt="" />
 				Deploy Manager
 			</a>
 			<div class="navigation" data-menu="navigation">
@@ -224,7 +210,7 @@
 		gap: 10px;
 		line-height: 1.1;
 	}
-	.brand svg {
+	.brand img {
 		flex: none;
 	}
 	.navigation {
@@ -391,8 +377,9 @@
 			font-size: 17px;
 			gap: 6px;
 		}
-		.brand svg {
+		.brand img {
 			width: 29px;
+			height: 29px;
 		}
 		#account-trigger :global(svg) {
 			display: none;
