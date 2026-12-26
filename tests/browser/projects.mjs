@@ -1304,6 +1304,9 @@ try {
   await waitFor(async () => {
     try { return (await readFile(join(publishedPath, "index.html"), "utf8")) === "<!doctype html><title>main</title>\n"; } catch { return false; }
   }, "replacement publication files");
+  // The filesystem switches before the dashboard refreshes the deployment.
+  // Wait for that refresh so it cannot invalidate the next Deploy review.
+  await liveRelease.getByText(mainCommit).waitFor();
   if ((await stat(publishedPath)).ino === firstDirectoryIdentity) throw new Error("replacement did not switch the live directory");
   const productionCard = page.getByRole("main");
   const beforeUnchanged = (await stat(publishedPath)).ino;
