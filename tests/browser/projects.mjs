@@ -1886,10 +1886,10 @@ try {
   milestone("delete deployment from chosen publication folder");
   await page.goto(`https://${appListen}/dashboard/projects/${id}/deployments/${deploymentID}`, { waitUntil: "domcontentloaded" });
   await page.getByText(`Publication path: ${publishedPath}`, { exact: true }).waitFor();
-  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("button", { name: "Delete deployment", exact: true }).click();
   await page.getByText(/Delete “Production site” and remove its published files/).waitFor();
   const chosenPathDelete = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/delete`));
-  await page.getByRole("button", { name: "Confirm delete" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete deployment", exact: true }).click();
   if ((await chosenPathDelete).status() !== 200) throw new Error("chosen publication folder deletion did not finish");
   await page.waitForURL(`**/dashboard/projects/${id}`);
   await waitFor(async () => { try { await stat(publishedPath); return false; } catch (error) { if (error.code === "ENOENT") return true; throw error; } }, "chosen publication folder removal");
