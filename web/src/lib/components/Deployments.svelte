@@ -1,11 +1,7 @@
 <script lang="ts">
 	import { BrowserSDKError, sdk } from '#lib/sdk/index.js';
-	import {
-		isReservedPublicationFolder,
-		isValidPublicationFolder,
-		publicationFolderPattern,
-		publicationFolderPreview
-	} from '#lib/publication-folder.js';
+	import { isValidPublicationFolder } from '#lib/publication-folder.js';
+	import PublicationFolder from './PublicationFolder.svelte';
 	import { PublicationStatusUnavailableError } from '#lib/publication-status.js';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
@@ -20,7 +16,9 @@
 		$props();
 	let listError = $state('');
 	let refs = $state.raw<Ref[]>([]);
-	let refsLoaded = false;
+	let refsLoaded = $state(false);
+	let refsError = $state('');
+	let rootError = $state('');
 	let deploymentsLoaded = $state(false);
 	let lastFetched = $state<string | null>(null);
 	let deployments = $state.raw<Deployment[]>([]);
@@ -34,9 +32,7 @@
 	let viewVersion = 0;
 	let refreshController: AbortController | undefined;
 	let selectedTarget = $derived(targetInput(refs, selectedRef, commit));
-	let reservedPublicationPath = $derived(isReservedPublicationFolder(publicationPath));
 	let validPublicationPath = $derived(isValidPublicationFolder(publicationPath));
-	let publicationPreview = $derived(publicationFolderPreview(publicationRoot, publicationPath));
 
 	async function listDeployments() {
 		try {
@@ -102,13 +98,13 @@
 		const controller = new AbortController();
 		refreshController = controller;
 		busy = true;
-		error = '';
+		refsError = '';
 		try {
 			await sdk.projects.refresh(projectId, controller.signal);
 		} catch (cause) {
 			if (controller.signal.aborted) return;
 			const message = cause instanceof Error ? cause.message : 'Could not refresh targets.';
-			error = refsLoaded
+			refsError = refsLoaded
 				? `${message} Refresh and try again. Your current branches and tags are still shown.`
 				: message;
 		} finally {
@@ -162,12 +158,13 @@
 					if (!current()) return;
 					if (cause) {
 						const message = cause instanceof Error ? cause.message : 'Could not load targets.';
-						error = refsLoaded
+						refsError = refsLoaded
 							? `${message} Refresh and try again. Your current branches and tags are still shown.`
 							: message;
 						return;
 					}
 					refs = cachedRefs!;
+					refsError = '';
 					refsLoaded = true;
 				}
 			}),
@@ -178,13 +175,14 @@
 					if (!current()) return;
 					if (cause) {
 						publicationRoot = '';
-						error =
+						rootError =
 							cause instanceof PublicationStatusUnavailableError
 								? cause.message
 								: 'Could not load the publication root.';
 						return;
 					}
 					publicationRoot = root!.publicationRoot;
+					rootError = '';
 				}
 			})
 		];
@@ -199,7 +197,7 @@
 <section aria-labelledby="deployments-heading">
 	<h2 id="deployments-heading">Deployments</h2>
 	{#if listError}
-		<p role="alert" class="notice">
+		<p role="alert" class="feedback error mt-4">
 			{listError}
 			<button class="underline" onclick={() => location.reload()}>Reload page</button>
 		</p>
@@ -258,76 +256,37 @@
 
 <section aria-labelledby="create-heading">
 	<h2 id="create-heading" tabindex="-1">New deployment</h2>
-	{#if error}<p
-			role="alert"
-			class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-		>
-			{error}
-		</p>{/if}
-	<div class="mt-4 flex flex-wrap items-center justify-between gap-3">
-		<p class="text-sm text-[#58645b]">
-			{lastFetched
-				? `Last fetched ${new Date(lastFetched).toLocaleString()}.`
-				: 'Targets have not been fetched yet.'}
-		</p>
-		<button
-			class="min-h-11 rounded-lg border border-[#aeb9ae] px-4 font-semibold text-[#214c30] disabled:opacity-60"
-			onclick={refreshRefs}
-			disabled={busy}>Refresh branches and tags</button
-		>
-	</div>
-	<form class="mt-4 grid gap-4" onsubmit={create}>
-		<DeploymentTarget {refs} {busy} bind:selection={selectedRef} bind:commit />
+	<form class="mt-4 grid grid-cols-1 gap-4" onsubmit={create}>
+		<DeploymentTarget
+			{refs}
+			{busy}
+			loaded={refsLoaded}
+			error={refsError}
+			{lastFetched}
+			refresh={refreshRefs}
+			bind:selection={selectedRef}
+			bind:commit
+		/>
 		<div class="fields">
-			<label class="grid gap-1 text-sm font-medium text-[#354238]"
+			<label class="deployment-field"
 				>Deployment name
-				<input
-					class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
-					bind:value={name}
-					disabled={busy}
-					maxlength="100"
-					required
-				/>
+				<input bind:value={name} disabled={busy} maxlength="100" required />
 			</label>
-			<label class="grid gap-1 text-sm font-medium text-[#354238]"
-				>Publication folder
-				<input
-					class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
-					bind:value={publicationPath}
+			<div class="grid min-w-0 grid-cols-1 gap-2">
+				<PublicationFolder
+					root={publicationRoot}
+					bind:folder={publicationPath}
 					disabled={busy}
-					aria-describedby="publication-folder-hint"
-					pattern={publicationFolderPattern}
-					maxlength="100"
-					required
+					error={rootError}
 				/>
-				<span id="publication-folder-hint" class="text-xs font-normal text-[#58645b]"
-					>One folder name, with no slashes. Use letters, numbers, dots, hyphens or underscores;
-					start with a letter or number.</span
-				>
-				{#if reservedPublicationPath}
-					<span class="text-xs font-normal text-red-800"
-						>This folder name is reserved. Choose another.</span
-					>
-				{:else if publicationPath && !validPublicationPath}
-					<span class="text-xs text-red-800">Enter a single folder name, not a path.</span>
-				{/if}
-			</label>
+			</div>
 		</div>
-		<div class="preview" aria-live="polite">
-			{#if publicationRoot}
-				<p>Publication root: <code>{publicationRoot}</code></p>
-			{/if}
-			{#if publicationPreview}
-				<p class="min-w-0 self-center text-sm text-[#58645b]">
-					Full path: <code class="break-all">{publicationPreview}</code>
-				</p>
-			{/if}
-		</div>
-		<p class="text-sm text-[#58645b]">
+		{#if error}<p role="alert" class="feedback error">{error}</p>{/if}
+		<p class="deployment-hint">
 			Creating a deployment queues publication. Check the latest job to see when it goes live.
 		</p>
 		<button
-			class="min-h-11 w-fit self-start rounded-lg bg-[#214c30] px-5 font-semibold text-white disabled:opacity-60"
+			class="primary-action justify-self-start"
 			disabled={busy || !selectedTarget || !validPublicationPath || !publicationRoot || !!listError}
 			>Create deployment</button
 		>
@@ -426,8 +385,7 @@
 		background: var(--rose);
 	}
 
-	[data-status$='failed'],
-	.notice[role='alert'] {
+	[data-status$='failed'] {
 		color: var(--err);
 	}
 
@@ -441,20 +399,6 @@
 		grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
 		align-items: start;
 		gap: 14px;
-	}
-
-	.preview {
-		padding: 12px;
-		border-radius: var(--control-radius);
-		background: var(--faint);
-		color: var(--muted);
-		font-size: 13px;
-	}
-
-	label,
-	input {
-		min-width: 0;
-		background: var(--paper);
 	}
 
 	@container (max-width: 820px) {

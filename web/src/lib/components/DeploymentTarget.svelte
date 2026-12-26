@@ -1,16 +1,25 @@
 <script lang="ts">
+	import './deployment.css';
 	import { refKey, targetInput, type Ref } from '#lib/deployment-target.js';
 	import type { Deployment } from '#lib/sdk/deployments.js';
 	import { targetIcons } from '#lib/target-icons.js';
 
 	let {
 		refs,
+		loaded,
+		error,
+		lastFetched,
+		refresh,
 		busy,
 		selection = $bindable(),
 		commit = $bindable(),
 		item
 	}: {
 		refs: Ref[];
+		loaded: boolean;
+		error: string;
+		lastFetched: string | null;
+		refresh: () => void;
 		busy: boolean;
 		selection: string;
 		commit: string;
@@ -23,8 +32,23 @@
 	let target = $derived(targetInput(refs, selection, commit));
 </script>
 
+<div class="flex flex-wrap items-center justify-between gap-3">
+	<p class="deployment-hint">
+		{lastFetched
+			? `Last fetched ${new Date(lastFetched).toLocaleString()}.`
+			: 'Targets have not been fetched yet.'}
+	</p>
+	<button type="button" class="deployment-button" onclick={refresh} disabled={busy}>
+		Refresh branches and tags
+	</button>
+</div>
+{#if error}
+	<p class="feedback error" role="alert">{error}</p>
+{:else if !loaded}
+	<p class="deployment-hint" role="status">Loading branches and tags…</p>
+{/if}
 <div class="picker">
-	<label>
+	<label class="deployment-field">
 		Find a branch or tag
 		<input
 			aria-label={item ? `Search targets for ${item.name}` : undefined}
@@ -33,11 +57,12 @@
 			disabled={busy}
 		/>
 	</label>
-	<label>
+	<label class="deployment-field">
 		Branch or tag, or a fixed commit
 		<select
 			aria-label={item ? `Target for ${item.name}` : 'Branch or tag'}
 			bind:value={selection}
+			aria-invalid={loaded && !!selection && selection !== 'commit' && !target}
 			disabled={busy}
 			required
 		>
@@ -52,19 +77,21 @@
 		</select>
 	</label>
 </div>
-{#if !matches.length}
-	<p>
+{#if loaded && !matches.length}
+	<p role="status" class="deployment-hint">
 		{search
 			? 'No matching branches or tags.'
 			: 'No cached branches or tags. Refresh to check for updates.'}
 	</p>
 {/if}
 {#if selection === 'commit'}
-	<label
+	<label class="deployment-field"
 		>Full commit ID
 		<input
 			class="mono"
 			bind:value={commit}
+			aria-invalid={!!commit && !target}
+			aria-describedby={!target ? 'commit-hint' : undefined}
 			disabled={busy}
 			required
 			pattern="[0-9a-fA-F]{40}"
@@ -72,15 +99,21 @@
 			autocomplete="off"
 		/>
 	</label>
-	{#if !target}<p class={{ invalid: !!commit }}>
+	{#if !target}<p
+			id="commit-hint"
+			role="status"
+			class={commit ? 'feedback error' : 'deployment-hint'}
+		>
 			Enter all 40 hexadecimal characters of the commit ID.
 		</p>{/if}
-{:else if selection && !target}
-	<p class="invalid">This reference isn’t in the cache. Refresh or choose another target.</p>
+{:else if loaded && selection && !target}
+	<p role="alert" class="feedback warning">
+		This reference isn’t in the cache. Refresh or choose another target.
+	</p>
 {/if}
 {#if target}
 	{@const Icon = targetIcons[target.targetKind]}
-	<p class="summary">
+	<p class="deployment-preview summary" role="status">
 		<Icon size={16} aria-hidden="true" />
 		<span
 			>{target.targetKind}: <code>{target.targetName || target.commit}</code>
@@ -104,38 +137,12 @@
 		grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
 		gap: 14px;
 	}
-	label {
-		display: grid;
-		gap: 6px;
-		min-width: 0;
-		font-size: 14px;
-		font-weight: 600;
-	}
-	input,
-	select {
-		width: 100%;
-		min-width: 0;
-		border: 1px solid var(--line);
-		background: var(--paper);
-		border-radius: var(--control-radius);
-		min-height: 42px;
-		padding: 0 12px;
-		font-weight: 400;
-	}
-	p {
-		color: var(--muted);
-		font-size: 13px;
-	}
 	.summary {
 		display: flex;
 		gap: 8px;
-		align-items: baseline;
+		align-items: start;
 	}
 	code {
-		color: var(--fg);
 		margin-right: 6px;
-	}
-	.invalid {
-		color: var(--err);
 	}
 </style>
