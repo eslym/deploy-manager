@@ -71,6 +71,16 @@ async function waitFor(check, label) {
   throw new Error(`${label} did not become ready${appOutput ? `: ${appOutput}` : ""}`);
 }
 
+async function confirmPublication(page, path, explanation, action = "Deploy") {
+  const trigger = page.getByRole("button", { name: action, exact: true });
+  await trigger.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.waitFor();
+  const review = await dialog.innerText();
+  if (!review.includes(path) || !explanation.test(review)) throw new Error(`Incomplete ${action} review: ${review}`);
+  await dialog.getByRole("button", { name: action, exact: true }).click();
+}
+
 async function waitForNoopHistory(page, deploymentID, card) {
   await waitFor(async () => {
     const jobs = await page.evaluate(async id => (await (await fetch(`/api/deployments/${id}/jobs`)).json()).data, deploymentID);
@@ -852,7 +862,10 @@ try {
     console.log("combined-binary deployment acceptance, completion, and safe failure assertions passed");
     throw focusedOutcomesComplete;
   }
-  await page.getByText("Live", { exact: true }).waitFor();
+  const liveRelease = page.getByRole("region", { name: "Live release", exact: true });
+  const latestAttempt = page.getByRole("region", { name: "Latest attempt", exact: true });
+  await liveRelease.getByText("Live", { exact: true }).waitFor();
+  await liveRelease.getByText(completedOutcome.job.commit).waitFor();
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "Production site", exact: true }).waitFor();
   await page.getByRole("link", { name: "Fixture site", exact: true }).click();
@@ -890,7 +903,7 @@ try {
   const historyBeforeDeploy = await page.evaluate(async id =>
     (await (await fetch(`/api/deployments/${id}/jobs`)).json()).data.map(job => job.id), deploymentID);
   const deployRequest = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/deploy`) && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Deploy", exact: true }).click();
+  await confirmPublication(page, publishedPath, /branch/i);
   const deployAccepted = await deployRequest;
   if (deployAccepted.status() !== 202) throw new Error(`deployment action returned ${deployAccepted.status()}`);
   await waitFor(() => jobReads.length > 0, "WebSocket-triggered job history refresh");
@@ -1075,8 +1088,11 @@ try {
   }, "replacement publication files");
   if ((await stat(publishedPath)).ino === firstDirectoryIdentity) throw new Error("replacement did not switch the live directory");
   const productionCard = page.getByRole("main");
-  await page.getByRole("button", { name: "Deploy", exact: true }).click();
+  const beforeUnchanged = (await stat(publishedPath)).ino;
+  await confirmPublication(page, publishedPath, /unchanged/i);
   await waitForNoopHistory(page, deploymentID, productionCard);
+  await latestAttempt.getByText("No changes", { exact: true }).waitFor();
+  if ((await stat(publishedPath)).ino !== beforeUnchanged) throw new Error("ordinary Deploy recreated unchanged files");
 
   await productionCard.getByText("Automatic deployment enabled", { exact: true }).waitFor();
   milestone("pause failure: intercept request");
@@ -1107,8 +1123,22 @@ try {
   await page.reload();
   await page.getByRole("heading", { name: "Production site", exact: true }).waitFor();
   await productionCard.getByText("Automatic deployment paused", { exact: true }).waitFor();
+  const wide = page.viewportSize();
+  await page.getByRole("button", { name: "Switch to dark theme" }).click();
+  await page.setViewportSize({ width: 360, height: 740 });
+  const publishButton = page.getByRole("button", { name: "Deploy", exact: true });
+  await publishButton.press("Enter");
+  const publicationReview = page.getByRole("dialog");
+  await publicationReview.waitFor();
+  await assertModalDialog(publicationReview);
+  if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth || document.querySelector("dialog[open]").scrollWidth > innerWidth)) throw new Error("deployment review overflowed a narrow viewport");
+  await page.keyboard.press("Escape");
+  await publicationReview.waitFor({ state: "hidden" });
+  if (!(await publishButton.evaluate(node => node === document.activeElement))) throw new Error("cancelled publication did not restore focus");
+  await page.setViewportSize(wide);
+  await page.getByRole("button", { name: "Switch to light theme" }).click();
   const manualWhilePaused = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/deploy`));
-  await productionCard.getByRole("button", { name: "Deploy", exact: true }).click();
+  await confirmPublication(page, publishedPath, /paused/i);
   if ((await manualWhilePaused).status() !== 202) throw new Error("manual Deploy was blocked while paused");
   await waitForNoopHistory(page, deploymentID, productionCard);
   const stillPaused = await page.evaluate(async id => (await (await fetch("/api/deployments")).json()).data.find(item => item.id === id).automationPaused, deploymentID);
@@ -1132,10 +1162,10 @@ try {
     await moveReview.getByRole("button", { name: /Confirm move/i }).click();
     if ((await moveResponse).status() !== 200) throw new Error("publication move did not complete");
     await productionCard.getByText(`Publication path: ${movedPath}`, { exact: true }).waitFor();
-    await productionCard.getByRole("button", { name: "Delete", exact: true }).click();
+    await productionCard.getByRole("button", { name: "Delete deployment", exact: true }).click();
     await productionCard.getByText(/Delete “Production site” and remove its published files/).waitFor();
     const deploymentDelete = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/delete`));
-    await productionCard.getByRole("button", { name: "Confirm delete", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete deployment", exact: true }).click();
     if ((await deploymentDelete).status() !== 200) throw new Error("deployment deletion did not complete");
     await page.waitForURL(`**/dashboard/projects/${id}`);
     await waitFor(async () => {
@@ -1186,7 +1216,7 @@ try {
   if (await tagCard.getByRole("button", { name: /^(Pause|Resume)$/ }).count()) throw new Error("tag deployment showed branch-only automation controls");
   const tagIdentity = (await stat(tagPath)).ino;
   const hardRedeployResponse = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${tagDeployment.id}/hard-redeploy`));
-  await tagCard.getByRole("button", { name: "Hard re-deploy", exact: true }).click();
+  await confirmPublication(page, tagPath, /(?=.*tag)(?=.*unchanged)/is, "Hard re-deploy");
   if ((await hardRedeployResponse).status() !== 202) throw new Error("dashboard Hard re-deploy was not queued");
   await waitFor(async () => {
     const jobs = await page.evaluate(async id => (await (await fetch(`/api/deployments/${id}/jobs`)).json()).data, tagDeployment.id);
@@ -1239,6 +1269,36 @@ try {
   if (JSON.stringify(retainedRefs) !== JSON.stringify(cachedRefs)) throw new Error("failed refresh changed the cached refs");
   const failedTimestamp = await page.evaluate(async id => (await (await fetch("/api/projects")).json()).data.find(project => project.id === id).lastFetched, id);
   if (failedTimestamp !== timestampAfterReloadFailure) throw new Error("failed refresh changed last successful fetch time");
+
+  milestone("failed branch deploy preserves the live release across reconnect");
+  await page.getByRole("link", { name: "Production site", exact: true }).click();
+  await liveRelease.getByText(mainCommit).waitFor();
+  const observer = await context.newPage();
+  const connections = [];
+  let dropEvents = false;
+  await observer.routeWebSocket(/\/api\/events$/, route => {
+    connections.push(route);
+    const server = route.connectToServer();
+    server.onMessage(message => { if (!dropEvents) route.send(message); });
+  });
+  await observer.goto(page.url(), { waitUntil: "domcontentloaded" });
+  const observedLive = observer.getByRole("region", { name: "Live release", exact: true });
+  const observedAttempt = observer.getByRole("region", { name: "Latest attempt", exact: true });
+  await observedLive.getByText(mainCommit).waitFor();
+  await observedAttempt.getByText("No changes", { exact: true }).waitFor();
+  await waitFor(() => connections.length > 0, "observer connection");
+  dropEvents = true;
+  await confirmPublication(page, publishedPath, /branch/i);
+  await latestAttempt.getByText("Failed", { exact: true }).waitFor();
+  await liveRelease.getByText(mainCommit).waitFor();
+  if (await observedAttempt.getByText("Failed", { exact: true }).count()) throw new Error("observer did not miss the failed attempt");
+  const disconnectedCount = connections.length;
+  dropEvents = false;
+  await connections.at(-1).close({ code: 1011, reason: "missed deployment update" });
+  await waitFor(() => connections.length > disconnectedCount, "deployment overview reconnect");
+  await observedAttempt.getByText("Failed", { exact: true }).waitFor();
+  await observedLive.getByText(mainCommit).waitFor();
+  await observer.close();
 
   milestone("create SSH key, approve host, create SSH project");
   await page.getByRole("link", { name: "Repository keys", exact: true }).click();
@@ -1618,7 +1678,7 @@ try {
   await page.reload({ waitUntil: "domcontentloaded" });
   await commitCard.getByText(`Publication path: ${movedPath}`, { exact: true }).waitFor();
   const redeployMoved = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${sshDeployment.body.id}/hard-redeploy`));
-  await commitCard.getByRole("button", { name: "Hard re-deploy", exact: true }).click();
+  await confirmPublication(page, movedPath, /fixed/i, "Hard re-deploy");
   const redeployAccepted = await redeployMoved;
   if (redeployAccepted.status() !== 202) throw new Error(`hard re-deploy after move returned ${redeployAccepted.status()}`);
   const redeployJob = (await redeployAccepted.json()).data;
@@ -1638,7 +1698,7 @@ try {
     failedDeployAction = true;
     await route.fulfill({ status: 500, contentType: "text/plain", body: "SENSITIVE_DEPLOY_FAILURE" });
   });
-  await commitCard.getByRole("button", { name: "Deploy", exact: true }).click();
+  await confirmPublication(page, movedPath, /fixed/i);
   await commitCard.getByRole("alert").filter({ hasText: "Could not confirm whether this action was accepted." }).waitFor();
   const successfulRefsAfterAction = page.waitForResponse(response => response.url().endsWith(`/api/projects/${sshProject.id}/refs`) && response.ok());
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -1648,7 +1708,8 @@ try {
   await page.unroute(`**/api/deployments/${sshDeployment.body.id}/deploy`);
   if (await commitCard.getByRole("button", { name: /^(Pause|Resume)$/ }).count()) throw new Error("commit deployment showed branch-only automation controls");
   milestone("deployment and project deletion confirmation");
-  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("button", { name: "Delete deployment", exact: true }).click();
+  await page.getByRole("dialog").getByText(movedPath).waitFor();
   await page.getByText(/Delete “SSH published site” and remove its published files/).waitFor();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   if ((await readFile(join(movedPath, "index.html"), "utf8")) !== "SSH fixture site\n") throw new Error("cancelling deployment deletion changed its publication");
@@ -1662,9 +1723,9 @@ try {
   if (!(await page.evaluate(async id => (await (await fetch("/api/projects")).json()).data.some(project => project.id === id), sshProject.id))) throw new Error("blocked project deletion removed the project");
   await page.getByRole("link", { name: "SSH published site", exact: true }).click();
   await page.waitForURL(`**/dashboard/projects/${sshProject.id}/deployments/${sshDeployment.body.id}`);
-  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("button", { name: "Delete deployment", exact: true }).click();
   const deploymentDelete = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${sshDeployment.body.id}/delete`));
-  await page.getByRole("button", { name: "Confirm delete" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete deployment", exact: true }).click();
   if ((await deploymentDelete).status() !== 200) throw new Error("confirmed deployment deletion did not finish");
   await page.waitForURL(`**/dashboard/projects/${sshProject.id}`);
   await waitFor(async () => { try { await stat(movedPath); return false; } catch (error) { if (error.code === "ENOENT") return true; throw error; } }, "deleted moved publication files");

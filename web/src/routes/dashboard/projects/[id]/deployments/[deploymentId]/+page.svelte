@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { BrowserSDKError, sdk } from '#lib/sdk/index.js';
+	import type { Deployment, DeploymentJob as Job } from '#lib/sdk/deployments.js';
 	import {
 		isReservedPublicationFolder,
 		isValidPublicationFolder,
@@ -11,31 +12,10 @@
 	import { page } from '$app/state';
 	import { onDestroy } from 'svelte';
 	import RollbackHistory from '#lib/components/RollbackHistory.svelte';
+	import { ArrowLeft, GitCommitHorizontal, RefreshCw, Rocket, Trash2 } from '@lucide/svelte';
 
 	type Ref = { kind: 'branch' | 'tag'; name: string; commit: string };
 	type Project = { id: string; name: string; lastFetched: string | null };
-	type Deployment = {
-		id: string;
-		projectId: string;
-		name: string;
-		targetKind: string;
-		automationPaused: boolean;
-		targetName?: string;
-		commit: string;
-		liveCommit?: string;
-		status: string;
-		error?: string;
-		publicationPath: string;
-	};
-	type Job = {
-		id: string;
-		status: string;
-		log: string;
-		commit: string;
-		force: boolean;
-		createdAt: string;
-		updatedAt: string;
-	};
 	let projectId = $derived(page.params.id);
 	let deploymentId = $derived(page.params.deploymentId);
 	let project = $state.raw<Project | null>(null);
@@ -53,7 +33,27 @@
 	let loading = $state(true);
 	let missing = $state(false);
 	let busy = $state(false);
-	let deleteConfirmation = $state(false);
+	type Action = 'Deploy' | 'Hard re-deploy' | 'Delete deployment';
+	let confirmation = $state<Action | null>(null);
+	let acceptedJob = $state('');
+	let cleanupPending = $state(false);
+	let latest = $derived(jobs?.[0]);
+	let blocked = $derived(
+		cleanupPending ||
+			['deleting', 'deletion_failed', 'recovery_required'].includes(item?.status ?? '')
+	);
+	function modal(dialog: HTMLDialogElement) {
+		dialog.showModal();
+		return () => dialog.close();
+	}
+	function confirmAction(id: string) {
+		if (busy || blocked || item?.id !== id || deploymentId !== id) return;
+		const action = confirmation;
+		confirmation = null;
+		if (action === 'Delete deployment') return deleteDeployment(id);
+		if (action === 'Deploy') return deploy(id);
+		if (action === 'Hard re-deploy') return hardRedeploy(id);
+	}
 	let publicationRoot = $state('');
 	let moveOpen = $state(false);
 	let movePath = $state('');
@@ -139,29 +139,35 @@
 	}
 
 	async function runDeploymentAction(
-		action: () => Promise<{ code: string }>,
+		action: () => Promise<{ code: string; data: unknown }>,
 		expectedCode: string,
 		fallbackError: string
 	) {
 		if (busy || !item || !project) return;
+		const version = viewVersion;
 		busy = true;
 		error = '';
 		try {
 			const outcome = await action();
+			if (version !== viewVersion) return;
 			if (outcome.code !== expectedCode) {
 				error =
-					'Could not confirm whether this action was accepted. Check Latest deployment before trying again.';
+					'Could not confirm whether this action was accepted. Check Latest attempt before trying again.';
 				return;
 			}
+			const data = outcome.data;
+			if (data && typeof data === 'object' && 'jobId' in data && typeof data.jobId === 'string')
+				acceptedJob = jobs?.some((job) => job.id === data.jobId) ? '' : data.jobId;
 			refreshActiveReads();
 		} catch (cause) {
+			if (version !== viewVersion) return;
 			error = mutationError(
 				cause,
 				fallbackError,
-				'Could not confirm whether this action was accepted. Check Latest deployment before trying again.'
+				'Could not confirm whether this action was accepted. Check Latest attempt before trying again.'
 			);
 		} finally {
-			busy = false;
+			if (version === viewVersion) busy = false;
 		}
 	}
 	async function deploy(id: string) {
@@ -189,6 +195,7 @@
 	async function changeTarget(id: string) {
 		const target = refs.find((ref) => key(ref) === targetSelection);
 		if (busy || !item || !project || !target) return;
+		const version = viewVersion;
 		busy = true;
 		error = '';
 		try {
@@ -197,6 +204,7 @@
 				targetName: target.name,
 				commit: target.commit
 			});
+			if (version !== viewVersion) return;
 			if (outcome.code !== 'deployment.target_changed') {
 				error =
 					'Could not confirm whether the target change was accepted. Refresh deployment details before trying again.';
@@ -204,17 +212,18 @@
 			}
 			refreshActiveReads();
 		} catch (cause) {
+			if (version !== viewVersion) return;
 			error = mutationError(
 				cause,
 				'Could not change the deployment target.',
 				'Could not confirm whether the target change was accepted. Refresh deployment details before trying again.'
 			);
 		} finally {
-			busy = false;
+			if (version === viewVersion) busy = false;
 		}
 	}
 	async function deleteDeployment(id: string) {
-		if (busy || !item || !project || !deleteConfirmation) return;
+		if (busy || !item || !project) return;
 		const currentProjectId = projectId;
 		const currentDeploymentId = deploymentId;
 		const currentView = viewVersion;
@@ -227,15 +236,25 @@
 		try {
 			await sdk.deployments.delete(id);
 			if (!isCurrent()) return;
-			deleteConfirmation = false;
 			await goto(`/dashboard/projects/${projectId}`);
 		} catch (cause) {
 			if (!isCurrent()) return;
 			if (
 				cause instanceof BrowserSDKError &&
-				(cause.outcome.kind !== 'server' || cause.outcome.status >= 500)
-			)
-				deleteConfirmation = false;
+				cause.outcome.kind === 'server' &&
+				cause.outcome.status === 503 &&
+				cause.outcome.code === 'operation.cleanup_pending' &&
+				cause.outcome.data &&
+				typeof cause.outcome.data === 'object' &&
+				'operationAccepted' in cause.outcome.data &&
+				cause.outcome.data.operationAccepted === true &&
+				'recoveryRequired' in cause.outcome.data &&
+				cause.outcome.data.recoveryRequired === true
+			) {
+				cleanupPending = true;
+				refreshActiveReads();
+				return;
+			}
 			error = mutationError(
 				cause,
 				'Could not delete the deployment.',
@@ -297,7 +316,8 @@
 
 	let resourceDisposers: Array<() => void> = [];
 	let scopedDisposers: Array<() => void> = [];
-	afterNavigate(() => {
+	afterNavigate(({ from, to }) => {
+		if (from?.url.pathname === to?.url.pathname && from?.url.hash !== to?.url.hash) return;
 		const id = projectId;
 		const deployment = deploymentId;
 		const version = ++viewVersion;
@@ -321,7 +341,9 @@
 		refsError = '';
 		targetSelection = '';
 		targetSearch = '';
-		deleteConfirmation = false;
+		confirmation = null;
+		acceptedJob = '';
+		cleanupPending = false;
 		movePath = '';
 		moveOpen = false;
 		moveConfirmation = null;
@@ -344,6 +366,7 @@
 				(candidate) => candidate.id === deployment && candidate.projectId === id
 			);
 			if (!foundProject || !found) {
+				confirmation = null;
 				for (const dispose of scopedDisposers) dispose();
 				scopedDisposers = [];
 				scopedKey = '';
@@ -358,6 +381,11 @@
 			const previousTarget = item && `${item.targetKind}:${item.targetName ?? ''}`;
 			if (item?.publicationPath && item.publicationPath !== found.publicationPath)
 				moveConfirmation = null;
+			if (
+				item &&
+				(item.updatedAt !== found.updatedAt || item.publicationPath !== found.publicationPath)
+			)
+				confirmation = null;
 			item = found;
 			if (!targetSelection || previousTarget !== `${found.targetKind}:${found.targetName ?? ''}`)
 				targetSelection =
@@ -399,6 +427,7 @@
 							return;
 						}
 						jobs = value!;
+						if (jobs.some((job) => job.id === acceptedJob)) acceptedJob = '';
 						historyStatus = 'loaded';
 						historyError = '';
 					}
@@ -429,6 +458,7 @@
 					if (cause) {
 						if (cause instanceof PublicationStatusUnavailableError) {
 							publicationStatusError = cause.message;
+							confirmation = null;
 							deployments = undefined;
 							for (const dispose of scopedDisposers) dispose();
 							scopedDisposers = [];
@@ -480,10 +510,9 @@
 </script>
 
 <svelte:head><title>{item?.name ?? 'Deployment'} · Deploy Manager</title></svelte:head>
-<main class="mx-auto w-[min(100%-2rem,64rem)] min-w-0 py-10">
-	<a
-		class="text-sm font-semibold text-[#214c30] underline underline-offset-4"
-		href={`/dashboard/projects/${projectId}`}>{project?.name ?? 'Project'}</a
+<main>
+	<a class="back" href={`/dashboard/projects/${projectId}`}
+		><ArrowLeft size={16} />{project?.name ?? 'Project'}</a
 	>
 	{#if loading}
 		<h1 class="mt-5 text-3xl font-semibold text-[#243528]">Loading deployment…</h1>
@@ -493,7 +522,19 @@
 			This deployment may have been deleted or does not belong to this project.
 		</p>
 	{:else if item && project}
-		<h1 class="mt-5 text-3xl font-semibold text-[#243528]">{item.name}</h1>
+		<div class="row mt-4">
+			<div>
+				<h1>{item.name}</h1>
+				<p class="muted mt-1">
+					Target {item.targetKind}: <code>{item.targetName || item.commit}</code>
+				</p>
+			</div>
+			<button
+				class="action primary"
+				disabled={busy || blocked}
+				onclick={() => (confirmation = 'Deploy')}><Rocket size={16} />Deploy</button
+			>
+		</div>
 	{:else}
 		<h1 class="mt-5 text-3xl font-semibold text-[#243528]">Deployment unavailable</h1>
 	{/if}
@@ -515,230 +556,243 @@
 		>
 			{refsError}
 		</p>{/if}
+	{#if cleanupPending}
+		<p role="alert" class="mt-4 rounded-lg bg-amber-50 p-3 text-amber-900">
+			Deployment deletion was accepted, but cleanup is still pending. Refresh before taking further
+			action.
+		</p>
+	{/if}
+	{#if error || publicationStatusError || cleanupPending || historyStatus === 'error'}
+		<button class="action mt-3" onclick={refreshActiveReads}>Refresh status</button>
+	{/if}
 	{#if item && project && !missing}
-		<section
-			class="mt-8 rounded-xl border border-[#e1e6df] bg-white p-5"
-			aria-label={`Deployment details for ${item.name}`}
-		>
-			<h2 class="m-0 text-xl font-semibold text-[#243528]">Publication</h2>
-			<p class="mt-2 text-sm text-[#58645b]">
-				Publication path: <code class="break-all">{item.publicationPath}</code>
-			</p>
-			<div class="mt-4 border-t border-[#e1e6df] pt-4">
-				<button
-					class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
-					onclick={() => {
-						moveOpen = !moveOpen;
-						moveConfirmation = null;
-					}}
-					disabled={busy}>Move publication</button
-				>
-				{#if moveOpen}
-					{#if moveRootError}<p role="alert" class="mt-2 text-sm text-red-800">
-							{moveRootError}
-						</p>{/if}
-					<label
-						class="mt-3 grid gap-1 text-sm font-medium text-[#354238]"
-						for="move-publication-path"
-					>
-						Publication folder (within the publication root)
-						<input
-							id="move-publication-path"
-							class="min-h-10 rounded-lg border border-[#aeb9ae] px-3"
-							bind:value={movePath}
-							oninput={() => (moveConfirmation = null)}
-							disabled={busy || !publicationRoot}
-							maxlength="100"
-							pattern={publicationFolderPattern}
-						/>
-					</label>
-					<p class="mt-1 text-xs text-[#58645b]">
-						One folder name, with no slashes. Use letters, numbers, dots, hyphens or underscores;
-						start with a letter or number.
-					</p>
-					{#if reservedMovePath}
-						<p class="mt-1 text-xs text-red-800">This folder name is reserved. Choose another.</p>
-					{/if}
-					{#if movePreview && movePreview !== item.publicationPath}
-						<button
-							class="mt-3 min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
-							onclick={() =>
-								item &&
-								(moveConfirmation = { oldPath: item.publicationPath, newPath: movePreview })}
-							disabled={busy}>Review move</button
-						>
-					{/if}
-					{#if moveConfirmation && moveConfirmation.oldPath === item.publicationPath && moveConfirmation.newPath === movePreview}
-						<div
-							class="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3"
-							role="dialog"
-							aria-label="Confirm publication move"
-							aria-modal="false"
-						>
-							<p class="text-sm font-semibold text-[#354238]">Move published files?</p>
-							<p class="mt-2 text-sm text-[#354238]">
-								From: <code class="break-all">{moveConfirmation.oldPath}</code>
-							</p>
-							<p class="mt-1 text-sm text-[#354238]">
-								To: <code class="break-all">{moveConfirmation.newPath}</code>
-							</p>
-							<p class="mt-2 text-sm font-semibold text-amber-900">
-								Update your external web server’s document root to the new path. Until then, the
-								site may not be served.
-							</p>
-							<div class="mt-3 flex flex-wrap gap-2">
-								<button
-									class="min-h-9 rounded-lg bg-[#214c30] px-3 text-sm font-semibold text-white disabled:opacity-60"
-									onclick={() => item && moveDeployment(item.id)}
-									disabled={busy}>Confirm move</button
-								>
-								<button
-									class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold disabled:opacity-60"
-									onclick={() => (moveConfirmation = null)}
-									disabled={busy}>Cancel</button
-								>
-							</div>
-						</div>
-					{/if}
-				{/if}
-			</div>
-			<div class="mt-3 flex flex-wrap items-center justify-between gap-3">
-				<p class="text-sm text-[#58645b]">
-					{project.lastFetched
-						? `Last fetched ${new Date(project.lastFetched).toLocaleString()}.`
-						: 'Targets have not been fetched yet.'}
-				</p>
-				<button
-					class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
-					onclick={refreshRefs}
-					disabled={busy}>Refresh branches and tags</button
-				>
-			</div>
-			<div class="flex flex-wrap items-start justify-between gap-3">
-				<div>
-					<p class="mt-1 text-sm text-[#58645b]">
-						{item.status === 'live' ? 'Live' : item.status}
-					</p>
-					{#if item.targetKind === 'branch'}
-						<p class="mt-1 text-sm font-medium text-[#354238]">
-							{item.automationPaused
-								? 'Automatic deployment paused'
-								: 'Automatic deployment enabled'}
+		<section class="stack" aria-label={`Deployment details for ${item.name}`}>
+			<div class="overview">
+				<section class="panel" aria-label="Live release">
+					<div class="row">
+						<h2>Live release</h2>
+						{#if item.liveCommit && !blocked}<span class="pill good">Live</span>{/if}
+					</div>
+					{#if blocked}
+						<p>Publication status unavailable during cleanup or recovery.</p>
+					{:else if item.liveCommit}
+						<p class="commit">
+							<GitCommitHorizontal size={17} /><code>Live commit: {item.liveCommit}</code>
 						</p>
-						{#if item.automationPaused}
-							<p class="mt-1 text-sm text-[#58645b]">
-								Manual Deploy remains available. Resume deploys the latest branch tip.
-							</p>
+					{:else}
+						<p>No live release yet.</p>
+					{/if}
+					<p class="mt-2 text-sm text-[#58645b]">
+						Publication path: <code class="break-all">{item.publicationPath}</code>
+					</p>
+					<button
+						class="action"
+						disabled={busy || blocked}
+						onclick={() => (confirmation = 'Hard re-deploy')}
+						><RefreshCw size={15} />Hard re-deploy</button
+					>
+				</section>
+				<section class="panel" aria-label="Latest attempt" aria-live="polite">
+					<div class="row">
+						<h2>Latest attempt</h2>
+						{#if latest && !acceptedJob && historyStatus === 'loaded'}
+							<span
+								class={[
+									'pill',
+									{
+										good: latest.status === 'succeeded',
+										failed: ['failed', 'interrupted'].includes(latest.status)
+									}
+								]}>{jobStatus(latest)}</span
+							>
+						{/if}
+					</div>
+					{#if historyStatus === 'error'}
+						<p>Latest attempt unavailable. Refresh to check the result.</p>
+					{:else if acceptedJob}
+						<p>Queued. Waiting for job details…</p>
+					{:else if latest}
+						<p>
+							{latest.force ? 'Hard re-deploy' : 'Deployment'} · {new Date(
+								latest.createdAt
+							).toLocaleString()}
+						</p>
+						{#if latest.commit}<code>Commit: {latest.commit}</code>{/if}
+						{#if latest.status === 'noop'}<p>The commit was already live. No files changed.</p>{/if}
+					{:else}
+						<p>{jobs ? 'No attempts yet.' : 'Loading latest attempt…'}</p>
+					{/if}
+					{#if item.error}<p role="alert" class="text-red-800">{item.error}</p>{/if}
+					<a class="back" href="#history">Deployment history ↓</a>
+				</section>
+			</div>
+			<fieldset class="panel" disabled={blocked}>
+				<h2>Deployment settings</h2>
+				<div class="mt-4 border-t border-[#e1e6df] pt-4">
+					<button
+						class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
+						onclick={() => {
+							moveOpen = !moveOpen;
+							moveConfirmation = null;
+						}}
+						disabled={busy}>Move publication</button
+					>
+					{#if moveOpen}
+						{#if moveRootError}<p role="alert" class="mt-2 text-sm text-red-800">
+								{moveRootError}
+							</p>{/if}
+						<label
+							class="mt-3 grid gap-1 text-sm font-medium text-[#354238]"
+							for="move-publication-path"
+						>
+							Publication folder (within the publication root)
+							<input
+								id="move-publication-path"
+								class="min-h-10 rounded-lg border border-[#aeb9ae] px-3"
+								bind:value={movePath}
+								oninput={() => (moveConfirmation = null)}
+								disabled={busy || !publicationRoot}
+								maxlength="100"
+								pattern={publicationFolderPattern}
+							/>
+						</label>
+						<p class="mt-1 text-xs text-[#58645b]">
+							One folder name, with no slashes. Use letters, numbers, dots, hyphens or underscores;
+							start with a letter or number.
+						</p>
+						{#if reservedMovePath}
+							<p class="mt-1 text-xs text-red-800">This folder name is reserved. Choose another.</p>
+						{/if}
+						{#if movePreview && movePreview !== item.publicationPath}
+							<button
+								class="mt-3 min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
+								onclick={() =>
+									item &&
+									(moveConfirmation = { oldPath: item.publicationPath, newPath: movePreview })}
+								disabled={busy}>Review move</button
+							>
+						{/if}
+						{#if moveConfirmation && moveConfirmation.oldPath === item.publicationPath && moveConfirmation.newPath === movePreview}
+							<div
+								class="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3"
+								role="dialog"
+								aria-label="Confirm publication move"
+								aria-modal="false"
+							>
+								<p class="text-sm font-semibold text-[#354238]">Move published files?</p>
+								<p class="mt-2 text-sm text-[#354238]">
+									From: <code class="break-all">{moveConfirmation.oldPath}</code>
+								</p>
+								<p class="mt-1 text-sm text-[#354238]">
+									To: <code class="break-all">{moveConfirmation.newPath}</code>
+								</p>
+								<p class="mt-2 text-sm font-semibold text-amber-900">
+									Update your external web server’s document root to the new path. Until then, the
+									site may not be served.
+								</p>
+								<div class="mt-3 flex flex-wrap gap-2">
+									<button
+										class="min-h-9 rounded-lg bg-[#214c30] px-3 text-sm font-semibold text-white disabled:opacity-60"
+										onclick={() => item && moveDeployment(item.id)}
+										disabled={busy}>Confirm move</button
+									>
+									<button
+										class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold disabled:opacity-60"
+										onclick={() => (moveConfirmation = null)}
+										disabled={busy}>Cancel</button
+									>
+								</div>
+							</div>
 						{/if}
 					{/if}
 				</div>
-				{#if item.targetKind === 'branch'}
+				<div class="mt-3 flex flex-wrap items-center justify-between gap-3">
+					<p class="text-sm text-[#58645b]">
+						{project.lastFetched
+							? `Last fetched ${new Date(project.lastFetched).toLocaleString()}.`
+							: 'Targets have not been fetched yet.'}
+					</p>
 					<button
 						class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
-						onclick={() => item && setAutomationPaused(item.id, !item.automationPaused)}
-						disabled={busy}>{item.automationPaused ? 'Resume' : 'Pause'}</button
+						onclick={refreshRefs}
+						disabled={busy}>Refresh branches and tags</button
 					>
-				{/if}
-				<button
-					class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
-					onclick={() => item && deploy(item.id)}
-					disabled={busy}>Deploy</button
-				>
-				<button
-					class="min-h-9 rounded-lg border border-[#214c30] bg-[#214c30] px-3 text-sm font-semibold text-white disabled:opacity-60"
-					onclick={() => item && hardRedeploy(item.id)}
-					disabled={busy}>Hard re-deploy</button
-				>
-				<button
-					class="min-h-9 rounded-lg border border-red-300 px-3 text-sm font-semibold text-red-800 disabled:opacity-60"
-					onclick={() => (deleteConfirmation = true)}
-					disabled={busy}>Delete</button
-				>
-			</div>
-			{#if deleteConfirmation}
-				<div
-					class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3"
-					aria-label="Confirm deployment deletion"
-				>
-					<p class="m-0 text-sm text-red-900">
-						Delete “{item.name}” and remove its published files? This cannot be undone.
-					</p>
-					<div class="mt-3 flex gap-2">
-						<button
-							class="min-h-9 rounded-lg bg-red-800 px-3 text-sm font-semibold text-white disabled:opacity-60"
-							onclick={() => item && deleteDeployment(item.id)}
-							disabled={busy}>Confirm delete</button
-						>
-						<button
-							class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold disabled:opacity-60"
-							onclick={() => (deleteConfirmation = false)}
-							disabled={busy}>Cancel</button
-						>
-					</div>
 				</div>
-			{/if}
-			{#if item.liveCommit}<p class="mt-2 text-sm text-[#58645b]">
-					Live commit: {item.liveCommit}
-				</p>{/if}
-			<p class="mt-1 text-sm text-[#58645b]">
-				{#if item.targetKind === 'branch' || item.targetKind === 'tag'}
-					Target {item.targetKind}: {item.targetName ?? item.commit}
-				{:else}
-					Target commit: {item.commit}
-				{/if}
-			</p>
-			<div class="mt-3 flex flex-wrap items-end gap-2">
-				<label class="grid min-w-64 flex-1 gap-1 text-sm font-medium text-[#354238]"
-					>Change target
-					<input
-						class="min-h-10 rounded-lg border border-[#aeb9ae] px-3"
-						aria-label={`Search targets for ${item.name}`}
-						placeholder="Search branches and tags"
-						bind:value={targetSearch}
-					/>
-					<select
-						class="min-h-10 rounded-lg border border-[#aeb9ae] px-3"
-						aria-label={`Target for ${item.name}`}
-						bind:value={targetSelection}
+				<div class="flex flex-wrap items-start justify-between gap-3">
+					<div>
+						{#if item.targetKind === 'branch'}
+							<p class="mt-1 text-sm font-medium text-[#354238]">
+								{item.automationPaused
+									? 'Automatic deployment paused'
+									: 'Automatic deployment enabled'}
+							</p>
+							{#if item.automationPaused}
+								<p class="mt-1 text-sm text-[#58645b]">
+									Manual Deploy remains available. Resume deploys the latest branch tip.
+								</p>
+							{/if}
+						{/if}
+					</div>
+					{#if item.targetKind === 'branch'}
+						<button
+							class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
+							onclick={() => item && setAutomationPaused(item.id, !item.automationPaused)}
+							disabled={busy}>{item.automationPaused ? 'Resume' : 'Pause'}</button
+						>
+					{/if}
+				</div>
+				<div class="mt-3 flex flex-wrap items-end gap-2">
+					<label class="grid min-w-0 grow basis-64 gap-1 text-sm font-medium text-[#354238]"
+						>Change target
+						<input
+							class="min-h-10 rounded-lg border border-[#aeb9ae] px-3"
+							aria-label={`Search targets for ${item.name}`}
+							placeholder="Search branches and tags"
+							bind:value={targetSearch}
+						/>
+						<select
+							class="min-h-10 rounded-lg border border-[#aeb9ae] px-3"
+							aria-label={`Target for ${item.name}`}
+							bind:value={targetSelection}
+						>
+							{#if item.targetKind === 'commit' || !refs.some((ref) => key(ref) === targetSelection) || !refs.some((ref) => key(ref) === targetSelection && ref.name
+											.toLowerCase()
+											.includes(targetSearch.toLowerCase()))}<option
+									value={targetSelection}
+									disabled
+									>{item.targetKind === 'commit'
+										? `Current commit · ${item.commit}`
+										: `Current target · ${item.targetName ?? item.commit}`}</option
+								>{/if}
+							{#each matchingRefs as ref (key(ref))}<option value={key(ref)}
+									>{ref.kind}: {ref.name}</option
+								>{/each}
+						</select>
+					</label>
+					<button
+						class="min-h-10 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
+						onclick={() => item && changeTarget(item.id)}
+						disabled={busy ||
+							!refs.some((ref) => key(ref) === targetSelection) ||
+							targetSelection === `${item.targetKind}:${item.targetName ?? ''}`}
+						>Change target</button
 					>
-						{#if item.targetKind === 'commit' || !refs.some((ref) => key(ref) === targetSelection) || !refs.some((ref) => key(ref) === targetSelection && ref.name
-										.toLowerCase()
-										.includes(targetSearch.toLowerCase()))}<option value={targetSelection} disabled
-								>{item.targetKind === 'commit'
-									? `Current commit · ${item.commit}`
-									: `Current target · ${item.targetName ?? item.commit}`}</option
-							>{/if}
-						{#each matchingRefs as ref (key(ref))}<option value={key(ref)}
-								>{ref.kind}: {ref.name}</option
-							>{/each}
-					</select>
-				</label>
-				<button
-					class="min-h-10 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
-					onclick={() => item && changeTarget(item.id)}
-					disabled={busy ||
-						!refs.some((ref) => key(ref) === targetSelection) ||
-						targetSelection === `${item.targetKind}:${item.targetName ?? ''}`}>Change target</button
-				>
-			</div>
-			{#if item.targetKind === 'branch' && item.targetName && !['deleting', 'deletion_failed', 'recovery_required'].includes(item.status)}
-				{#key `${item.id}:${item.targetName}`}
-					<RollbackHistory
-						projectId={item.projectId}
-						deploymentId={item.id}
-						deploymentName={item.name}
-						branch={item.targetName}
-						bind:busy
-						onqueued={refreshActiveReads}
-					/>
-				{/key}
-			{/if}
-			{#if item.error}<p role="alert" class="mt-2 text-sm text-red-800">{item.error}</p>{/if}
-			<section
-				class="mt-5 border-t border-[#e1e6df] pt-4"
-				aria-label={`Job history for ${item.name}`}
-			>
-				<h4 class="m-0 text-base font-semibold text-[#243528]">Deployment history</h4>
+				</div>
+				{#if item.targetKind === 'branch' && item.targetName && !['deleting', 'deletion_failed', 'recovery_required'].includes(item.status)}
+					{#key `${item.id}:${item.targetName}`}
+						<RollbackHistory
+							projectId={item.projectId}
+							deploymentId={item.id}
+							deploymentName={item.name}
+							branch={item.targetName}
+							bind:busy
+							onqueued={refreshActiveReads}
+						/>
+					{/key}
+				{/if}
+			</fieldset>
+			<section class="panel" id="history" aria-label={`Job history for ${item.name}`}>
+				<h2>Deployment history</h2>
 				{#if historyStatus === 'loading' && !jobs}
 					<p class="mt-2 text-sm text-[#58645b]">Loading history…</p>
 				{:else if historyStatus === 'error'}
@@ -779,6 +833,176 @@
 					<p class="mt-2 text-sm text-[#58645b]">No deployment history yet.</p>
 				{/if}
 			</section>
+			<button
+				class="action danger"
+				disabled={busy || blocked}
+				onclick={() => (confirmation = 'Delete deployment')}
+				><Trash2 size={16} />Delete deployment</button
+			>
 		</section>
+		{#if confirmation}
+			<dialog
+				{@attach modal}
+				oncancel={() => (confirmation = null)}
+				aria-labelledby="confirm-title"
+			>
+				<h2 id="confirm-title">{confirmation}</h2>
+				<p>{project.name} · <strong>{item.name}</strong></p>
+				<code>{item.publicationPath}</code>
+				{#if confirmation === 'Delete deployment'}
+					<p>Delete “{item.name}” and remove its published files? This cannot be undone.</p>
+				{:else}
+					{#if item.targetKind === 'branch'}
+						<p>Fetch the latest commit on branch <code>{item.targetName}</code>.</p>
+					{:else if item.targetKind === 'tag'}
+						{#if confirmation === 'Deploy'}
+							<p>
+								Use the saved commit <code>{item.commit}</code> for tag
+								<code>{item.targetName}</code> without resolving the tag again.
+							</p>
+						{:else}
+							<p>
+								Fetch and resolve tag <code>{item.targetName}</code> again. It may now point to a different
+								commit.
+							</p>
+						{/if}
+					{:else}
+						<p>Use the fixed commit <code>{item.commit}</code>.</p>
+					{/if}
+					<p>
+						{confirmation === 'Deploy'
+							? 'If the live commit is unchanged, no files will change.'
+							: 'Recreate the published files even if the commit is unchanged.'}
+					</p>
+					{#if item.automationPaused}<p>Automatic deployment will remain paused.</p>{/if}
+				{/if}
+				<div class="row">
+					<button class="action" onclick={() => (confirmation = null)}>Cancel</button>
+					<button
+						class={['action primary', { destructive: confirmation === 'Delete deployment' }]}
+						disabled={busy || blocked}
+						onclick={() => item && confirmAction(item.id)}>{confirmation}</button
+					>
+				</div>
+			</dialog>
+		{/if}
 	{/if}
 </main>
+
+<style>
+	main {
+		width: min(calc(100% - 2rem), var(--content-width));
+		margin: auto;
+		padding: 2rem 0 4rem;
+		font-size: 14px;
+	}
+	.stack,
+	.overview,
+	.panel,
+	dialog[open] {
+		display: grid;
+		gap: 1rem;
+		min-width: 0;
+	}
+	.stack {
+		margin-top: 1.5rem;
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.overview {
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr));
+	}
+	.panel,
+	dialog {
+		background: var(--paper);
+		border: 1px solid var(--line);
+		border-radius: var(--card-radius);
+		padding: clamp(1rem, 3vw, 1.5rem);
+		box-shadow: var(--shadow);
+		grid-template-columns: minmax(0, 1fr);
+		align-content: start;
+	}
+	.row,
+	.commit,
+	.action,
+	.back {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+	}
+	.row {
+		justify-content: space-between;
+		flex-wrap: wrap;
+	}
+	.row > div,
+	input,
+	select {
+		min-width: 0;
+		max-width: 100%;
+	}
+	.muted {
+		color: var(--muted);
+	}
+	.back,
+	.action {
+		width: fit-content;
+		font-weight: 700;
+		color: var(--accent);
+	}
+	.back:hover {
+		text-decoration: underline;
+	}
+	.action {
+		border: 1px solid var(--line);
+		border-radius: var(--control-radius);
+		min-height: 40px;
+		padding: 0.5rem 0.9rem;
+		background: var(--paper);
+	}
+	.action:hover:enabled {
+		box-shadow: 0 0 0 1px var(--accent);
+	}
+	button:disabled {
+		opacity: 0.55;
+	}
+	.primary {
+		background: var(--primary);
+		color: white;
+		border-color: transparent;
+	}
+	.danger {
+		color: var(--err);
+	}
+	.destructive {
+		background: #ac302e;
+	}
+	.pill {
+		font-size: 12px;
+		font-weight: 700;
+		border-radius: 99px;
+		background: var(--faint);
+		padding: 0.25rem 0.65rem;
+	}
+	.good {
+		background: var(--soft);
+		color: var(--ok);
+	}
+	.failed {
+		background: var(--rose);
+		color: var(--err);
+	}
+	dialog {
+		margin: auto;
+		width: min(30rem, calc(100% - 2rem));
+		max-height: 90dvh;
+		overflow: auto;
+		overflow-wrap: anywhere;
+	}
+	dialog::backdrop {
+		background: #08161380;
+	}
+	dialog > code {
+		background: var(--faint);
+		padding: 0.75rem;
+		border-radius: var(--control-radius);
+	}
+</style>
