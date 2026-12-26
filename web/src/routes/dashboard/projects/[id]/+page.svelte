@@ -69,6 +69,7 @@
 	let cacheRecreateTrigger: HTMLButtonElement | undefined = $state();
 	let cacheRecreateTriggerProject = '';
 	let cacheRecreateBusy = $state(false);
+	let cacheRecoveryRequired = $state(false);
 	let cacheRecreateError = $state('');
 	let cacheClearedProject = $state('');
 	let cacheRecreateNotice = $state('');
@@ -290,7 +291,7 @@
 				code === 'project.has_deployments'
 					? "Remove the project's deployments before deleting it."
 					: cleanupAccepted
-						? 'Project deletion was accepted, but cache cleanup is still pending. Refresh to check its status; do not submit the deletion again.'
+						? `${project.name}: Project deletion was accepted, but cache cleanup is still pending. Refresh to check its status; do not submit the deletion again.`
 						: code === 'operation.cleanup_pending'
 							? 'Could not confirm whether project deletion was accepted. Refresh to check its status before trying again.'
 							: cause instanceof Error
@@ -305,7 +306,8 @@
 		}
 	}
 	async function recreateCache(project: Project) {
-		if (cacheRecreateBusy || cacheRecreateConfirmation !== project.id) return;
+		if (cacheRecoveryRequired || cacheRecreateBusy || cacheRecreateConfirmation !== project.id)
+			return;
 		cacheReadController?.abort();
 		const readController = new AbortController();
 		cacheReadController = readController;
@@ -328,14 +330,25 @@
 				cacheRecreateNotice = 'Repository storage cleared. Sizes updated.';
 		} catch (cause) {
 			if (readController.signal.aborted || selected !== project.id) return;
-			cacheRecreateError =
-				cacheClearedProject === project.id
+			cacheRecoveryRequired = serverErrorCode(cause) === 'project.cache_recovery_required';
+			const cleared = cacheClearedProject === project.id;
+			cacheRecreateError = cacheRecoveryRequired
+				? `${cleared ? 'Storage was cleared, but the sizes could not be refreshed. ' : ''}Repository cache recovery is required. Ask an administrator to restart Deploy Manager to complete recovery, then reload this page. Do not clear caches again before recovery.`
+				: cleared
 					? 'Storage was cleared, but the sizes could not be refreshed. Try refreshing the sizes again.'
-					: 'Could not clear repository storage. Try again.';
+					: serverErrorCode(cause) === 'service.unavailable'
+						? 'Could not clear repository storage. Try again shortly.'
+						: 'Could not clear repository storage. Try again.';
 		} finally {
 			if (cacheReadController === readController) {
 				cacheReadController = undefined;
 				cacheRecreateBusy = false;
+				if (cacheRecreateError) {
+					await tick();
+					document
+						.querySelector<HTMLButtonElement>('#cache-recreate-dialog button:enabled')
+						?.focus();
+				}
 			}
 		}
 	}
@@ -357,6 +370,10 @@
 		cacheRecreateTriggerProject = '';
 		if (restoreFocus)
 			void tick().then(() => {
+				if (cacheRecoveryRequired) {
+					document.getElementById('cache-recreate-error')?.focus();
+					return;
+				}
 				const target = trigger?.isConnected
 					? trigger
 					: document.querySelector<HTMLButtonElement>(
@@ -394,6 +411,7 @@
 		search = '';
 		lfsBusy = false;
 		closeCacheRecreateConfirmation(false);
+		cacheRecoveryRequired = false;
 		cacheRecreateError = '';
 		cacheRecreateNotice = '';
 		cacheClearedProject = '';
@@ -602,60 +620,64 @@
 						<h2 id="storage-heading">Repository storage</h2>
 						<a href="/dashboard/storage">View storage</a>
 					</div>
-					<p class="mt-2 text-sm text-[#58645b]">
+					<p class="mt-2 text-sm text-(--muted)">
 						Git cache: {formatBytes(project?.gitCacheBytes ?? 0)} · LFS cache: {formatBytes(
 							project?.lfsCacheBytes ?? 0
 						)}
 					</p>
 					{#if cacheRecreateError && cacheRecreateConfirmation !== project?.id}<p
+							id="cache-recreate-error"
+							tabindex="-1"
 							role="alert"
-							class="mt-2 text-sm text-red-800"
+							class="feedback error"
 						>
 							{cacheRecreateError}
 						</p>{/if}
-					{#if cacheRecreateNotice}<p role="status" class="mt-2 text-sm text-[#214c30]">
+					{#if cacheRecreateNotice}<p role="status" class="mt-2 text-sm">
 							{cacheRecreateNotice}
 						</p>{/if}
 					{#if cacheRecreateConfirmation === project?.id}
 						<dialog
 							id="cache-recreate-dialog"
 							{@attach cacheRecreateModal}
-							class="app-modal w-[min(100%-2rem,36rem)] rounded-lg border border-amber-300 bg-amber-50 p-3"
+							class="app-modal"
 							aria-labelledby="cache-recreate-title"
 							aria-describedby="cache-recreate-warning"
 						>
-							<h4 id="cache-recreate-title" class="m-0 font-semibold text-amber-950">
+							<h2 id="cache-recreate-title" class="wrap-anywhere">
 								{cacheClearedProject === project?.id
 									? 'Repository storage cleared'
-									: 'Confirm clearing repository storage'}
-							</h4>
+									: 'Confirm clearing repository storage'} for {project.name}
+							</h2>
 							{#if cacheClearedProject === project?.id}
-								<p id="cache-recreate-warning" class="mt-2 text-sm text-amber-950">
-									Storage was cleared. Refresh the sizes to see the updated totals.
+								<p id="cache-recreate-warning" class="mt-2 text-sm">
+									Live files stay in place. Showing last measured sizes.
 								</p>
 							{:else}
-								<p id="cache-recreate-warning" role="alert" class="mt-2 text-sm text-amber-950">
-									This can free disk space. It permanently removes commits no longer reachable from
-									a branch or tag, plus Git LFS files the server can no longer provide. You may lose
-									the ability to redeploy or roll back releases that need them.
+								<p id="cache-recreate-warning" role="alert" class="feedback warning">
+									This clears both Git and Git LFS caches without immediately fetching them again.
+									Live files stay in place. You may permanently lose commits no longer reachable
+									from a branch or tag, plus Git LFS files the server can no longer provide. You may
+									lose the ability to redeploy or roll back releases that need them.
 								</p>
 							{/if}
-							{#if cacheRecreateError}<p role="alert" class="mt-2 text-sm text-red-800">
+							{#if cacheRecreateError}<p role="alert" class="feedback error">
 									{cacheRecreateError}
 								</p>{/if}
-							<div class="mt-3 flex flex-wrap gap-2">
+							<div class="mt-4 flex flex-wrap justify-end gap-2">
 								<button
 									id="cache-recreate-confirm"
-									class="min-h-9 rounded-lg bg-amber-900 px-3 text-sm font-semibold text-white disabled:opacity-60"
+									class={{ danger: cacheClearedProject !== project.id }}
 									onclick={() => project && recreateCache(project)}
-									disabled={cacheRecreateBusy || !project}
+									disabled={cacheRecoveryRequired || cacheRecreateBusy || !project}
 									>{cacheClearedProject === project?.id ? 'Refresh sizes' : 'Clear cache'}</button
 								>
 								<button
-									class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold disabled:opacity-60"
 									onclick={() => closeCacheRecreateConfirmation()}
 									disabled={cacheRecreateBusy}
-									>{cacheClearedProject === project?.id ? 'Close' : 'Cancel'}</button
+									>{cacheRecoveryRequired || cacheClearedProject === project?.id
+										? 'Close'
+										: 'Cancel'}</button
 								>
 							</div>
 						</dialog>
@@ -663,9 +685,9 @@
 						<button
 							id="cache-recreate-trigger"
 							data-cache-recreate-trigger={project?.id ?? ''}
-							class="mt-2 min-h-9 rounded-lg border border-amber-500 px-3 text-sm font-semibold text-amber-950 disabled:opacity-60"
+							class="mt-2"
 							onclick={() => project && openCacheRecreateConfirmation(project)}
-							disabled={cacheRecreateBusy || !project}>Clear cache…</button
+							disabled={cacheRecoveryRequired || cacheRecreateBusy || !project}>Clear cache…</button
 						>
 					{/if}
 				</section>
@@ -922,12 +944,12 @@
 		background: var(--rose);
 	}
 	form > button,
-	#cache-recreate-confirm {
+	#cache-recreate-confirm:not(.danger) {
 		background: var(--primary);
 		color: white;
 	}
 	form > button:hover:enabled,
-	#cache-recreate-confirm:hover:enabled {
+	#cache-recreate-confirm:not(.danger):hover:enabled {
 		background: var(--primary);
 		filter: brightness(1.15);
 	}
@@ -976,8 +998,7 @@
 		background: var(--rose);
 		color: var(--err);
 	}
-	p.warning,
-	#cache-recreate-warning {
+	p.warning {
 		background: var(--gold);
 		color: var(--warn);
 	}

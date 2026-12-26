@@ -342,7 +342,7 @@
 				>{projects.length}</span
 			>{/if}
 		<button
-			class="ml-auto flex items-center gap-2 rounded-lg bg-(--primary) px-4 py-2 font-semibold text-white"
+			class="primary-action ml-auto gap-2"
 			onclick={() => document.getElementById('project-name')?.focus()}
 			><Plus size={17} />Add project</button
 		>
@@ -471,18 +471,7 @@
 			{/if}
 		{/if}
 	</section>
-	{#if error && parseRepositoryUrl(url).kind === 'ssh'}
-		<p class="mt-3 text-sm text-[#58645b]">
-			Check <a class="font-semibold text-[#214c30] underline" href="/dashboard/keys"
-				>repository keys</a
-			>
-			and
-			<a class="font-semibold text-[#214c30] underline" href="/dashboard/ssh-hosts"
-				>SSH host warnings</a
-			> before retrying.
-		</p>
-	{/if}
-	<section class="creator mt-8 p-5 text-sm sm:p-6" aria-labelledby="creator-title">
+	<section class="creator surface mt-8 p-5 text-sm sm:p-6" aria-labelledby="creator-title">
 		<h2 id="creator-title" class="flex items-center gap-2">
 			<FolderGit2 size={21} class="text-(--accent)" />Add a repository
 		</h2>
@@ -490,7 +479,7 @@
 			Clone the repository now. Add a deployment later to publish it.
 		</p>
 		<form
-			class="mt-5 grid gap-4 sm:grid-cols-[1fr_2fr]"
+			class="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]"
 			onsubmit={createProject}
 			oninput={resetFailure}
 		>
@@ -538,30 +527,32 @@
 							>{/each}
 					</select>
 				</label>
-				<p class="text-(--muted) sm:col-span-2">
-					<a href="/dashboard/keys">Manage repository keys</a> or
-					<a href="/dashboard/ssh-hosts">review SSH host warnings</a>.
+				<p class="-mt-2 text-(--muted) sm:col-span-2">
+					<a class="text-link" href="/dashboard/keys">Manage repository keys</a> or
+					<a class="text-link" href="/dashboard/ssh-hosts">review SSH host warnings</a>.
 				</p>
 			{/if}
 			{#if keysReadError && (origin.kind === 'ssh' || selectedKeyId)}
-				<p role="alert" class="text-(--err) sm:col-span-2">
+				<p role="alert" class="feedback error sm:col-span-2">
 					{keysReadError}
-					<button type="button" class="underline" onclick={() => sdk.resources.refresh()}
+					<button type="button" class="text-link" onclick={() => sdk.resources.refresh()}
 						>Try again</button
 					>
 				</p>
 			{/if}
 			{#if error}
-				<div class="rounded-lg bg-(--rose) p-3 text-(--err) sm:col-span-2">
+				<div class="feedback error space-y-1 sm:col-span-2">
 					<p role="alert">{error}</p>
 					{#if guidance}<p>{guidance}</p>{/if}
 				</div>
 			{/if}
-			<div class="flex items-center justify-end gap-3 border-t border-(--line) pt-4 sm:col-span-2">
-				{#if busy && !observedHost}<p role="status">Cloning repository…</p>{/if}
+			<div class="actions sm:col-span-2">
+				{#if busy && !observedHost}<p role="status" class="text-(--muted)">
+						Cloning repository…
+					</p>{/if}
 				<button
 					id="add-repository-button"
-					class="flex min-h-10 items-center gap-2 rounded-lg bg-(--primary) px-4 font-semibold text-white disabled:opacity-60"
+					class="primary-action gap-2"
 					disabled={busy || (origin.kind === 'ssh' && !repositoryKeys.length)}
 					>{#if retry}Retry clone{:else}<Plus size={17} />Add repository{/if}</button
 				>
@@ -571,41 +562,38 @@
 	{#if observedHost && pendingCreate}
 		<dialog
 			{@attach hostApprovalModal}
-			class="app-modal w-[min(100%-2rem,36rem)] rounded-xl border border-(--line) p-5 text-left"
+			class="app-modal surface w-[min(100%-2rem,36rem)] space-y-4 p-5 text-left text-sm sm:p-6"
 			aria-labelledby="host-approval-title"
+			aria-describedby="host-approval-guidance"
 		>
-			<h2 id="host-approval-title" class="m-0 text-lg font-semibold text-[#243528]">
-				Verify this SSH host
-			</h2>
-			<p class="mt-2 text-sm text-[#354238]">
+			<h2 id="host-approval-title">Verify this SSH host</h2>
+			<p id="host-approval-guidance">
 				Only approve this key after checking its fingerprint through an independent, trusted source.
 			</p>
-			<dl class="mt-3 grid gap-2 text-sm">
+			<dl class="grid grid-cols-[minmax(0,1fr)_auto] gap-3 rounded-lg bg-(--faint) p-3">
 				<div>
 					<dt class="font-semibold">Host</dt>
-					<dd>{observedHost.host}</dd>
+					<dd class="mono">{observedHost.host}</dd>
 				</div>
 				<div>
 					<dt class="font-semibold">Port</dt>
-					<dd>{observedHost.port}</dd>
+					<dd class="mono">{observedHost.port}</dd>
 				</div>
-				<div>
+				<div class="col-span-2">
 					<dt class="font-semibold">Fingerprint</dt>
-					<dd class="font-mono break-all">{observedHost.fingerprint}</dd>
+					<dd class="mono select-all">{observedHost.fingerprint}</dd>
 				</div>
 			</dl>
-			{#if observedHost.warning}<p class="mt-3 rounded-lg bg-(--gold) p-3 text-sm text-(--warn)">
+			{#if observedHost.warning}<p class="feedback warning">
 					{observedHost.warning}
 				</p>{/if}
-			{#if approvalError}<p role="alert" class="mt-3 text-sm text-red-800">{approvalError}</p>{/if}
-			<div class="mt-4 flex flex-wrap justify-end gap-3">
-				<button
-					class="min-h-10 rounded-lg bg-[#214c30] px-4 font-semibold text-white disabled:opacity-60"
-					onclick={approveObservedHost}
-					disabled={busy}>Approve and add repository</button
+			{#if approvalError}<p role="alert" class="feedback error">{approvalError}</p>{/if}
+			<div class="actions">
+				<button class="primary-action" onclick={approveObservedHost} disabled={busy}
+					>Approve and add repository</button
 				>
 				<button
-					class="min-h-10 rounded-lg border border-[#aeb9ae] px-4"
+					class="min-h-10 rounded-(--control-radius) border border-(--line) px-4 disabled:opacity-60"
 					onclick={cancelHostApprovalDialog}
 					disabled={busy}>Cancel</button
 				>
@@ -615,11 +603,22 @@
 </main>
 
 <style>
-	.creator {
-		background: var(--paper);
-		border: 1px solid var(--line);
-		border-radius: var(--card-radius);
-		box-shadow: var(--shadow);
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 12px;
+		border-top: 1px solid var(--line);
+		padding-top: 16px;
+	}
+	dialog {
+		overflow-wrap: anywhere;
+	}
+	@media (max-width: 480px) {
+		.actions button {
+			width: 100%;
+		}
 	}
 	.creator label {
 		display: grid;
@@ -631,10 +630,6 @@
 		width: 100%;
 		min-width: 0;
 		font-weight: 400;
-	}
-	.creator a {
-		color: var(--accent);
-		text-decoration: underline;
 	}
 	.overview,
 	.cards {
