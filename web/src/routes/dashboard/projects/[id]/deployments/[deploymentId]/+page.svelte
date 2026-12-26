@@ -10,7 +10,7 @@
 	import { PublicationStatusUnavailableError } from '#lib/publication-status.js';
 	import { afterNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onDestroy } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import RollbackHistory from '#lib/components/RollbackHistory.svelte';
 	import { ArrowLeft, GitCommitHorizontal, RefreshCw, Rocket, Trash2 } from '@lucide/svelte';
 
@@ -42,6 +42,18 @@
 		cleanupPending ||
 			['deleting', 'deletion_failed', 'recovery_required'].includes(item?.status ?? '')
 	);
+	let trigger: HTMLButtonElement;
+	function review(action: Action, button: HTMLButtonElement) {
+		trigger = button;
+		confirmation = action;
+	}
+	async function cancelAction(event: Event) {
+		event.preventDefault();
+		const button = trigger;
+		confirmation = null;
+		await tick();
+		if (button.isConnected && !confirmation) button.focus();
+	}
 	function modal(dialog: HTMLDialogElement) {
 		dialog.showModal();
 		return () => dialog.close();
@@ -532,7 +544,8 @@
 			<button
 				class="action primary"
 				disabled={busy || blocked}
-				onclick={() => (confirmation = 'Deploy')}><Rocket size={16} />Deploy</button
+				onclick={(event) => review('Deploy', event.currentTarget)}
+				><Rocket size={16} />Deploy</button
 			>
 		</div>
 	{:else}
@@ -588,7 +601,7 @@
 					<button
 						class="action"
 						disabled={busy || blocked}
-						onclick={() => (confirmation = 'Hard re-deploy')}
+						onclick={(event) => review('Hard re-deploy', event.currentTarget)}
 						><RefreshCw size={15} />Hard re-deploy</button
 					>
 				</section>
@@ -836,16 +849,12 @@
 			<button
 				class="action danger"
 				disabled={busy || blocked}
-				onclick={() => (confirmation = 'Delete deployment')}
+				onclick={(event) => review('Delete deployment', event.currentTarget)}
 				><Trash2 size={16} />Delete deployment</button
 			>
 		</section>
 		{#if confirmation}
-			<dialog
-				{@attach modal}
-				oncancel={() => (confirmation = null)}
-				aria-labelledby="confirm-title"
-			>
+			<dialog {@attach modal} oncancel={cancelAction} aria-labelledby="confirm-title">
 				<h2 id="confirm-title">{confirmation}</h2>
 				<p>{project.name} · <strong>{item.name}</strong></p>
 				<code>{item.publicationPath}</code>
@@ -877,7 +886,7 @@
 					{#if item.automationPaused}<p>Automatic deployment will remain paused.</p>{/if}
 				{/if}
 				<div class="row">
-					<button class="action" onclick={() => (confirmation = null)}>Cancel</button>
+					<button class="action" onclick={cancelAction}>Cancel</button>
 					<button
 						class={['action primary', { destructive: confirmation === 'Delete deployment' }]}
 						disabled={busy || blocked}
