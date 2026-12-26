@@ -104,10 +104,49 @@ async function waitForNoopHistory(page, deploymentID, card) {
   await card.getByRole("region", { name: "Job history for Production site" }).locator("ul > li").first().getByText("No changes", { exact: true }).waitFor();
 }
 
-async function openProject(page, id, name) {
+const sectionLink = (page, name) => page.getByRole("navigation", { name: "Project sections" }).getByRole("link", { name, exact: true });
+const currentSection = (page, name) => sectionLink(page, name).and(page.locator('[aria-current="page"]')).waitFor();
+
+async function projectSection(page, name) {
+  await sectionLink(page, name).press("Enter");
+  await currentSection(page, name);
+}
+
+async function assertProjectSections(page) {
+  const panels = {
+    History: page.getByText("No deployment activity yet.", { exact: true }),
+    Webhooks: page.getByRole("region", { name: "GitHub webhook" }),
+    Settings: page.getByRole("heading", { name: "Git LFS destinations" }),
+    Overview: page.getByRole("heading", { name: "Branches and tags" })
+  };
+  const viewport = page.viewportSize();
+  for (const theme of ["dark", "light"]) {
+    await page.getByRole("button", { name: `Switch to ${theme} theme` }).press("Enter");
+    for (const width of [1280, 360]) {
+      await page.setViewportSize({ width, height: 800 });
+      await sectionLink(page, "Overview").press("Tab");
+      if (!await sectionLink(page, "History").evaluate(node => node.matches(":focus-visible") && getComputedStyle(node).outlineStyle !== "none")) {
+        throw new Error("Tab did not visibly focus History");
+      }
+      for (const [name, panel] of Object.entries(panels)) {
+        await projectSection(page, name);
+        await panel.waitFor();
+        await page.getByRole("heading", { name: "Fixture site", exact: true }).waitFor();
+        for (const other of Object.values(panels)) {
+          if (other !== panel && await other.isVisible()) throw new Error(`Another section is visible in ${name}`);
+        }
+        await assertFitsViewport(page, `${theme} project ${name}`);
+      }
+    }
+    await page.setViewportSize(viewport);
+  }
+}
+
+async function openProjectSettings(page, id, name) {
   await page.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: "Projects", exact: true }).click();
   await page.getByRole("link", { name, exact: true }).click();
   await page.waitForURL(`**/dashboard/projects/${id}`);
+  await projectSection(page, "Settings");
 }
 
 async function assertDashboardAlignment(context) {
@@ -320,6 +359,7 @@ async function assertModalDialog(dialog) {
 }
 
 async function assertProjectLayout(page) {
+  await projectSection(page, "Settings");
   // The original two-column layout placed storage and LFS outside the selected project's column.
   // Check the actual rendered rectangles, not just CSS class names or a screenshot snapshot.
   for (const width of [1440, 1049, 390]) {
@@ -335,6 +375,7 @@ async function assertProjectLayout(page) {
     if (bounds.hasProjectList || [bounds.storage, bounds.actions, bounds.lfs].some(rect => rect.left < bounds.detail.left - 2 || rect.right > bounds.detail.right + 2) || bounds.scrollWidth > bounds.width) throw new Error(`project detail escaped its dedicated page at ${width}px: ${JSON.stringify(bounds)}`);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
+  await projectSection(page, "Overview");
 }
 
 async function clearFromStorage(page, id, siblingId) {
@@ -400,6 +441,7 @@ async function clearFromStorage(page, id, siblingId) {
   await verify(after);
   await row(id).getByRole("link").click();
   await page.waitForURL(`**/dashboard/projects/${id}`);
+  await projectSection(page, "Settings");
 }
 
 async function assertCacheClearFailureFeedback(page, projectID) {
@@ -890,6 +932,8 @@ try {
   await page.getByRole("heading", { name: "Fixture site", exact: true }).waitFor();
   if (!(await page.title()).includes("Fixture site")) throw new Error("project detail lacks its own page title");
   await page.getByRole("heading", { name: "Branches and tags" }).waitFor({ timeout: 30000 });
+  await currentSection(page, "Overview");
+  await projectSection(page, "Webhooks");
   await page.getByRole("region", { name: "GitHub webhook", exact: true }).getByRole("alert").filter({ hasText: "Could not load GitHub webhook settings." }).waitFor();
   if (await page.getByRole("region", { name: "Gitea webhook", exact: true }).getByRole("alert").count()) {
     throw new Error("a GitHub settings failure incorrectly affected Gitea settings");
@@ -906,6 +950,15 @@ try {
   await page.unroute("**/api/projects/*/github-webhook");
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "Fixture site", exact: true }).waitFor();
+  await currentSection(page, "Webhooks");
+  await projectSection(page, "History");
+  await page.getByText("No deployment activity yet.", { exact: true }).waitFor();
+  await page.goBack();
+  await currentSection(page, "Webhooks");
+  await page.goForward();
+  await currentSection(page, "History");
+  await projectSection(page, "Overview");
+  await assertProjectSections(page);
   await page.getByText("No deployments for this project yet.", { exact: true }).waitFor();
   await page.getByRole("link", { name: "Add a deployment" }).press("Enter");
   await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "New deployment");
@@ -919,6 +972,7 @@ try {
   await page.getByText("v1.0", { exact: true }).waitFor();
 
   milestone("cache-clear failure and partial-success feedback");
+  await projectSection(page, "Settings");
   await assertCacheClearFailureFeedback(page, id);
   milestone("configure LFS");
   await page.getByLabel("LFS server URL").waitFor();
@@ -935,6 +989,15 @@ try {
   await page.getByLabel("Object download origins").fill(fixtureOrigin);
   await verifiedInternal.press("Space");
   const saveLfs = page.getByRole("button", { name: "Save LFS settings" });
+  await saveLfs.press("Enter");
+  await page.getByRole("dialog").waitFor();
+  await page.goBack();
+  await currentSection(page, "Overview");
+  await page.goForward();
+  await currentSection(page, "Settings");
+  if (await page.getByRole("dialog").count() || await verifiedInternal.isChecked()) {
+    throw new Error("Returning to Settings restored a stale LFS confirmation");
+  }
   const longServer = `${fixtureURL}/${"long-path".repeat(30)}/info/lfs`;
   const longOrigin = `https://${"objects.".repeat(16)}example.org`;
   const allowInternal = page.getByLabel("Allow downloads from internal network addresses");
@@ -972,6 +1035,7 @@ try {
   if (ordinaryOutcome.code !== "project.created") throw new Error(`ordinary project creation returned ${JSON.stringify(ordinaryOutcome)}`);
   const ordinaryProject = ordinaryOutcome.data;
   await page.waitForURL(`**/dashboard/projects/${ordinaryProject.id}`);
+  await projectSection(page, "Settings");
   const ordinaryRefsOutcome = await page.evaluate(async projectID => (await (await fetch(`/api/projects/${projectID}/refs`)).json()), ordinaryProject.id);
   if (ordinaryRefsOutcome.code !== "project.refs_listed") throw new Error(`cached refs returned ${JSON.stringify(ordinaryRefsOutcome)}`);
   const ordinaryRefs = ordinaryRefsOutcome.data;
@@ -993,9 +1057,9 @@ try {
     }
     await route.continue();
   });
-  await openProject(page, id, "Fixture site");
+  await openProjectSettings(page, id, "Fixture site");
   const heldLfsResponse = await lfsResponseIntercepted;
-  await openProject(page, ordinaryProject.id, "Ordinary fixture site");
+  await openProjectSettings(page, ordinaryProject.id, "Ordinary fixture site");
   await page.getByLabel("LFS server URL").waitFor();
   if (await page.getByLabel("LFS server URL").inputValue() !== "" || await page.getByLabel("Object download origins").inputValue() !== "") throw new Error("switching to an ordinary repository showed another project's LFS settings");
   releaseLfsResponse();
@@ -1003,7 +1067,7 @@ try {
   await page.waitForTimeout(100);
   if (await page.getByLabel("LFS server URL").inputValue() !== "" || await page.getByLabel("Object download origins").inputValue() !== "") throw new Error("a delayed prior-project response overwrote the selected project's LFS form");
   await page.unroute(`**/api/projects/${id}/lfs`);
-  await openProject(page, id, "Fixture site");
+  await openProjectSettings(page, id, "Fixture site");
   await page.getByLabel("LFS server URL").waitFor();
   let releaseLfsSave;
   const delayedLfsSave = new Promise(resolveSave => { releaseLfsSave = resolveSave; });
@@ -1022,18 +1086,19 @@ try {
   await page.getByLabel("I independently verified the internal destinations and intend to allow them.").check();
   await confirmChange(saveLfs, "Save LFS settings");
   const heldLfsSave = await lfsSaveIntercepted;
-  await openProject(page, ordinaryProject.id, "Ordinary fixture site");
+  await openProjectSettings(page, ordinaryProject.id, "Ordinary fixture site");
   releaseLfsSave();
   await heldLfsSave.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ code: "lfs.settings_saved", message: "LFS settings saved.", data: null }) });
   await page.waitForTimeout(100);
   if (await page.getByLabel("LFS server URL").inputValue() !== "" || await page.getByLabel("Object download origins").inputValue() !== "") throw new Error("a completed save for another project overwrote the selected project's LFS form");
   if (await page.getByText("LFS settings saved.", { exact: true }).count()) throw new Error("a completed save for another project showed a stale success notice");
   await page.unroute(`**/api/projects/${id}/lfs`);
-  await openProject(page, id, "Fixture site");
+  await openProjectSettings(page, id, "Fixture site");
   await page.getByLabel("LFS server URL").waitFor();
 
   if (process.env.PROJECT_OUTCOMES_ONLY === "true") {
     milestone("exercise project outcome operations against the combined binary");
+    await projectSection(page, "Overview");
     const cachedRefsBeforeFailure = await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/refs`)).json()).data, id);
     const fetchTime = await page.locator("time[datetime]").first().getAttribute("datetime");
     if (await httpsRequestStatus("127.0.0.1", 18441, "/__fixture/fail", "POST") !== 204) throw new Error("could not make the Git server unavailable for the focused refresh failure");
@@ -1109,6 +1174,7 @@ try {
   const crossOriginGitea = await httpsRequestStatus("127.0.0.1", 18440, giteaSettingsPath, "POST", JSON.stringify({ rotate: true }), { Cookie: `__Host-deploy-manager-session=${sessionCookie}`, Origin: "https://attacker.example", "Content-Type": "application/json" });
   if (crossOriginGitea !== 403) throw new Error(`cross-origin Gitea rotation returned ${crossOriginGitea}`);
   milestone("configure and rotate Gitea webhook");
+  await projectSection(page, "Webhooks");
   const giteaWebhook = page.getByRole("region", { name: "Gitea webhook", exact: true });
   const hookButton = name => giteaWebhook.getByRole("button", { name, exact: true });
   await githubWebhook.getByText(`https://${appListen}/webhooks/github/${id}`, { exact: true }).waitFor();
@@ -1170,7 +1236,7 @@ try {
   secondTab.on("request", request => {
     if (request.url().endsWith(giteaSettingsPath) && request.method() === "GET") secondTabWebhookReads++;
   });
-  await secondTab.goto(`https://${appListen}/dashboard/projects/${id}`, { waitUntil: "domcontentloaded" });
+  await secondTab.goto(`https://${appListen}/dashboard/projects/${id}?tab=webhooks`, { waitUntil: "domcontentloaded" });
   await secondTab.getByRole("heading", { name: "Fixture site", exact: true }).waitFor();
   const secondGiteaWebhook = secondTab.getByRole("region", { name: "Gitea webhook", exact: true });
   await secondGiteaWebhook.getByRole("button", { name: "Rotate secret", exact: true }).waitFor();
@@ -1221,6 +1287,7 @@ try {
     throw focusedOutcomesComplete;
   }
   milestone("create branch deployment");
+  await projectSection(page, "Overview");
   // A completion event may invalidate the initial read before its response arrives.
   const emptyJobs = { status: 200, contentType: "application/json", body: JSON.stringify({ code: "job.listed", message: "Jobs loaded.", data: [] }) };
   let showingEmptyHistory = true;
@@ -1713,6 +1780,7 @@ try {
         throw error;
       }
     }, "moved publication cleanup after deletion");
+    await projectSection(page, "Settings");
     await page.getByRole("button", { name: "Delete project", exact: true }).click();
     const projectDelete = page.waitForResponse(response => response.url().endsWith(`/api/projects/${id}/delete`));
     await page.getByRole("button", { name: "Confirm delete", exact: true }).click();
@@ -1808,6 +1876,30 @@ try {
       if (!summary.includes(value)) throw new Error(`missing ${value} from ${summary}`);
     }
   }
+  milestone("project history across deployment destinations");
+  await page.route("**/api/activity?*", route => route.fulfill({ status: 503, body: "PRIVATE_HISTORY_ERROR" }), { times: 1 });
+  await projectSection(page, "History");
+  const retryHistory = page.getByRole("button", { name: "Retry", exact: true });
+  await retryHistory.waitFor();
+  if ((await page.getByRole("main").innerText()).includes("PRIVATE_HISTORY_ERROR")) throw new Error("History disclosed a server error");
+  await retryHistory.press("Enter");
+  const projectHistory = page.getByRole("list", { name: "Activity" });
+  for (const [name, destination, commit] of [["Tag release", tagDeployment.id, featureCommit], ["Production site", deploymentID, mainCommit]]) {
+    const link = projectHistory.getByRole("link", { name }).first();
+    if (await link.getAttribute("href") !== `/dashboard/projects/${id}/deployments/${destination}`) throw new Error(`History lost the destination for ${name}`);
+    const entry = await projectHistory.getByRole("listitem").filter({ hasText: name }).first().innerText();
+    if (!entry.includes("Job commit:") || !entry.includes(`Live commit: ${commit}`)) throw new Error(`History lost the job or live release for ${name}`);
+  }
+  await projectHistory.getByRole("button", { name: "View log" }).first().press("Enter");
+  await projectHistory.locator("pre").waitFor();
+  await page.setViewportSize({ width: 360, height: 800 });
+  await assertFitsViewport(page, "Project job log");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await projectHistory.getByRole("link", { name: "Production site" }).first().press("Enter");
+  await page.waitForURL(`**/dashboard/projects/${id}/deployments/${deploymentID}`);
+  await page.goBack();
+  await currentSection(page, "History");
+  await projectSection(page, "Overview");
   await assertProjectLayout(page);
   await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
   milestone("refresh success and failure retention");
@@ -2059,10 +2151,10 @@ try {
   await page.waitForURL(`**/dashboard/projects/${sshProject.id}`);
   const sshRefs = await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/refs`)).json()).data, sshProject.id);
   if (!sshRefs.some(ref => ref.kind === "branch" && ref.name === "main")) throw new Error("approved SSH project did not cache its branch");
-  let failNextRepositoryKeyList = true;
+  // Project detail can also request keys during navigation. Keep the outage
+  // in place until the key list has reported it and the user can retry.
   await page.route("**/api/repository-keys", async route => {
-    if (route.request().method() === "GET" && failNextRepositoryKeyList) {
-      failNextRepositoryKeyList = false;
+    if (route.request().method() === "GET") {
       await route.fulfill({ status: 500, contentType: "text/plain", body: "SENSITIVE KEY LIST FAILURE" });
       return;
     }
@@ -2101,6 +2193,7 @@ try {
   await page.goto(`https://${appListen}/dashboard/projects/${sshProject.id}`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "SSH fixture site", exact: true }).waitFor();
   const lastFetchBeforeAssignment = await page.locator("time[datetime]").first().getAttribute("datetime");
+  await projectSection(page, "Settings");
   await page.getByLabel("SSH key").selectOption(replacementKeyId);
   const assignKeyResponse = page.waitForResponse(response => response.url().endsWith(`/api/projects/${sshProject.id}/key`));
   const assignKeyRequest = page.waitForRequest(request => request.url().endsWith(`/api/projects/${sshProject.id}/key`));
@@ -2118,6 +2211,7 @@ try {
   }, "project key assignment");
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByLabel("SSH key").locator("option:checked").filter({ hasText: "Replacement SSH key" }).waitFor({ state: "attached" });
+  await projectSection(page, "Overview");
   if (await page.locator("time[datetime]").first().getAttribute("datetime") !== lastFetchBeforeAssignment) throw new Error("changing the repository key implied a successful fetch");
   await page.getByRole("link", { name: "Repository keys", exact: true }).click();
   await page.waitForURL("**/dashboard/keys");
@@ -2182,6 +2276,7 @@ try {
   await page.getByRole("heading", { name: "Your projects", exact: true }).waitFor();
   await page.goto(`https://${appListen}/dashboard/projects/${sshProject.id}`, { waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "SSH fixture site", exact: true }).waitFor();
+  await projectSection(page, "Settings");
   await page.getByLabel("SSH key").selectOption(sshKeyId);
   const restoreKeyResponse = page.waitForResponse(response => response.url().endsWith(`/api/projects/${sshProject.id}/key`));
   await page.getByRole("button", { name: "Change SSH key" }).click();
@@ -2265,17 +2360,20 @@ try {
   const sshEmptyLfs = await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/lfs`)).json()).data, sshProject.id);
   if (!Array.isArray(sshEmptyLfs.settings.objectOrigins) || sshEmptyLfs.settings.objectOrigins.length !== 0) throw new Error(`ordinary SSH repository LFS settings had an inconsistent shape: ${JSON.stringify(sshEmptyLfs)}`);
   if (await page.getByLabel("LFS server URL").inputValue() !== "" || await page.getByLabel("Object download origins").inputValue() !== "") throw new Error("unconfigured project displayed unexpected LFS destinations");
+  await projectSection(page, "Overview");
   await page.getByText("No deployments for this project yet.", { exact: true }).waitFor();
   const oldProjectPollBaseline = oldProjectHistoryPolls;
   await new Promise(resolveWait => setTimeout(resolveWait, 2200));
   if (oldProjectHistoryPolls !== oldProjectPollBaseline) throw new Error("deployment history polling continued after switching projects");
   await page.unroute(`**/api/deployments/${deploymentID}/jobs`);
+  await projectSection(page, "Settings");
   await page.getByLabel("LFS server URL").fill(`${fixtureOrigin}/private-lfs`);
   await page.getByLabel("Object download origins").fill(fixtureOrigin);
   await page.getByLabel("Allow downloads from internal network addresses").check();
   await page.getByLabel("I independently verified the internal destinations and intend to allow them.").check();
   await confirmChange(page.getByRole("button", { name: "Save LFS settings" }), "Save LFS settings");
   await page.getByText("LFS settings saved.").waitFor();
+  await projectSection(page, "Overview");
   const sshCommit = sshRefs.find(ref => ref.kind === "branch" && ref.name === "main").commit;
   const sshDeployment = await page.evaluate(async ({ projectID, commit }) => {
     const response = await fetch("/api/deployments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectID, name: "SSH published site", commit }) });
@@ -2445,10 +2543,12 @@ try {
   if ((await readFile(join(movedPath, "index.html"), "utf8")) !== "SSH fixture site\n") throw new Error("cancelling deployment deletion changed its publication");
   await page.getByRole("link", { name: "SSH fixture site", exact: true }).click();
   await page.waitForURL(`**/dashboard/projects/${sshProject.id}`);
+  await projectSection(page, "Settings");
   await page.getByText(/Projects with deployments cannot be deleted/).waitFor();
   if (await page.getByRole("button", { name: "Delete project", disabled: false }).count()) throw new Error("project deletion was offered while a deployment existed");
   const blockedStatus = await page.evaluate(async id => (await fetch(`/api/projects/${id}/delete`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm: true }) })).status, sshProject.id);
   if (blockedStatus !== 409) throw new Error(`expected a deployment blocker, got ${blockedStatus}`);
+  await projectSection(page, "Overview");
   if (!(await page.evaluate(async id => (await (await fetch("/api/projects")).json()).data.some(project => project.id === id), sshProject.id))) throw new Error("blocked project deletion removed the project");
   await page.getByRole("link", { name: "SSH published site", exact: true }).click();
   await page.waitForURL(`**/dashboard/projects/${sshProject.id}/deployments/${sshDeployment.body.id}`);
@@ -2463,6 +2563,7 @@ try {
   await page.waitForURL(`**/dashboard/projects/${sshProject.id}`);
   await waitFor(async () => { try { await stat(movedPath); return false; } catch (error) { if (error.code === "ENOENT") return true; throw error; } }, "deleted moved publication files");
   if ((await readFile(join(occupiedPath, "keep.txt"), "utf8")) !== "not owned by deployment\n") throw new Error("deleting the moved deployment touched an unrelated occupied folder");
+  await projectSection(page, "Settings");
   await page.getByRole("button", { name: "Delete project" }).click();
   await page.getByText(/Delete “SSH fixture site”/).waitFor();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -2528,7 +2629,7 @@ try {
   await page.goto(`https://${appListen}/dashboard/projects/missing-project`, { waitUntil: "domcontentloaded" });
   await page.getByText(/Project not found|This project no longer exists/i).waitFor();
   milestone("review and confirm project cache recreation");
-  await openProject(page, id, "Fixture site");
+  await openProjectSettings(page, id, "Fixture site");
   const pinnedDeploymentResponse = await page.evaluate(async ({ id, commit }) => {
     const response = await fetch("/api/deployments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId: id, name: "Pinned cache check", commit }) });
     return { status: response.status, body: (await response.json()).data };
@@ -2561,6 +2662,7 @@ try {
   if (recreatedProject.gitCacheBytes !== 0 || recreatedProject.lfsCacheBytes !== 0) throw new Error(`cache sizes after recreation are not zero: ${JSON.stringify(recreatedProject)}`);
   await cacheSection.getByText("Git cache: 0 bytes · LFS cache: 0 bytes").waitFor();
   if ((await readFile(join(publishedPath, "index.html"), "utf8")) !== liveBeforeCacheRecreation) throw new Error("cache recreation changed live published content");
+  await projectSection(page, "Overview");
   await page.getByRole("link", { name: "Pinned cache check", exact: true }).click();
   await page.waitForURL(`**/dashboard/projects/${id}/deployments/${pinnedDeploymentResponse.body.id}`);
   let leavingViewHistoryPolls = 0;

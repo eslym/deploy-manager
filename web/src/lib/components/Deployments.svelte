@@ -12,8 +12,12 @@
 
 	import { formatRefsError, targetInput, type Ref } from '#lib/deployment-target.js';
 	import DeploymentTarget from './DeploymentTarget.svelte';
-	let { projectId, onCount }: { projectId: string; onCount: (count: number | null) => void } =
-		$props();
+	import ActivityFeed from './ActivityFeed.svelte';
+	let {
+		projectId,
+		onCount,
+		section
+	}: { projectId: string; onCount: (count: number | null) => void; section: string } = $props();
 	let listError = $state('');
 	let refs = $state.raw<Ref[]>([]);
 	let refsLoaded = $state(false);
@@ -188,107 +192,128 @@
 	});
 </script>
 
-<section aria-labelledby="deployments-heading">
-	<h2 id="deployments-heading">Deployments</h2>
-	{#if listError}
-		<p role="alert" class="feedback error mt-4">
-			{listError}
-			<button class="underline" onclick={() => location.reload()}>Reload page</button>
-		</p>
-	{:else if !deploymentsLoaded}
-		<p role="status" class="notice">Loading deployments…</p>
-	{:else if !deployments.length}
-		<p class="notice">No deployments for this project yet.</p>
-		<a class="text-sm font-semibold text-(--accent) underline" href="#create-heading"
-			>Add a deployment</a
-		>
-	{:else}
-		<ul>
-			{#each deployments as item (item.id)}
-				{@const Icon = targetIcons[item.targetKind]}
-				<li>
-					<div>
-						<h3>
-							<a href={`/dashboard/projects/${projectId}/deployments/${item.id}`}>
-								{item.name}<ChevronRight size={16} aria-hidden="true" />
-							</a>
-						</h3>
-						<p class="target">
-							<Icon size={15} aria-hidden="true" />
-							<span>Target {item.targetKind}: <code>{item.targetName || item.commit}</code></span>
-						</p>
-					</div>
-					<div>
-						<p>Publication path: <code>{item.publicationPath}</code></p>
-						{#if item.liveCommit}
-							<p>Live commit: <code>{item.liveCommit}</code></p>
-						{:else}
-							<p>No live release</p>
-						{/if}
-						<LatestJob deploymentId={item.id} />
-					</div>
-					<div class="state">
-						<p class="publication">
-							Publication status:
-							<span class="pill" data-status={item.status}>
-								{item.status.replaceAll('_', ' ').replace(/^./, (letter) => letter.toUpperCase())}
-							</span>
-						</p>
-						{#if item.targetKind === 'branch'}
-							<p class={{ paused: item.automationPaused }}>
-								{item.automationPaused
-									? 'Automatic deployment paused'
-									: 'Automatic deployment enabled'}
+{#if section === 'History'}
+	<section aria-labelledby="history-heading">
+		<h2 id="history-heading" class="mb-4">Deployment history</h2>
+		{#if listError}
+			<p role="alert" class="feedback error">
+				{listError}
+				<button class="underline" onclick={() => sdk.resources.refresh({ kind: 'deployments' })}
+					>Retry</button
+				>
+			</p>
+		{:else if deploymentsLoaded}
+			<ActivityFeed {projectId} {deployments} />
+		{:else}
+			<p role="status">Loading deployments…</p>
+		{/if}
+	</section>
+{:else if section === 'Overview'}
+	<section aria-labelledby="deployments-heading">
+		<h2 id="deployments-heading">Deployments</h2>
+		{#if listError}
+			<p role="alert" class="feedback error mt-4">
+				{listError}
+				<button class="underline" onclick={() => location.reload()}>Reload page</button>
+			</p>
+		{:else if !deploymentsLoaded}
+			<p role="status" class="notice">Loading deployments…</p>
+		{:else if !deployments.length}
+			<p class="notice">No deployments for this project yet.</p>
+			<a class="text-sm font-semibold text-(--accent) underline" href="#create-heading"
+				>Add a deployment</a
+			>
+		{:else}
+			<ul>
+				{#each deployments as item (item.id)}
+					{@const Icon = targetIcons[item.targetKind]}
+					<li>
+						<div>
+							<h3>
+								<a href={`/dashboard/projects/${projectId}/deployments/${item.id}`}>
+									{item.name}<ChevronRight size={16} aria-hidden="true" />
+								</a>
+							</h3>
+							<p class="target">
+								<Icon size={15} aria-hidden="true" />
+								<span>Target {item.targetKind}: <code>{item.targetName || item.commit}</code></span>
 							</p>
-						{/if}
-					</div>
-				</li>
-			{/each}
-		</ul>
-	{/if}
-</section>
+						</div>
+						<div>
+							<p>Publication path: <code>{item.publicationPath}</code></p>
+							{#if item.liveCommit}
+								<p>Live commit: <code>{item.liveCommit}</code></p>
+							{:else}
+								<p>No live release</p>
+							{/if}
+							<LatestJob deploymentId={item.id} />
+						</div>
+						<div class="state">
+							<p class="publication">
+								Publication status:
+								<span class="pill" data-status={item.status}>
+									{item.status.replaceAll('_', ' ').replace(/^./, (letter) => letter.toUpperCase())}
+								</span>
+							</p>
+							{#if item.targetKind === 'branch'}
+								<p class={{ paused: item.automationPaused }}>
+									{item.automationPaused
+										? 'Automatic deployment paused'
+										: 'Automatic deployment enabled'}
+								</p>
+							{/if}
+						</div>
+					</li>
+				{/each}
+			</ul>
+		{/if}
+	</section>
 
-<section aria-labelledby="create-heading">
-	<h2 id="create-heading" tabindex="-1">New deployment</h2>
-	<form class="mt-4 grid grid-cols-1 gap-4" onsubmit={create}>
-		<DeploymentTarget
-			{refs}
-			{busy}
-			loaded={refsLoaded}
-			error={refsError}
-			{lastFetched}
-			refresh={refreshRefs}
-			bind:selection={selectedRef}
-			bind:commit
-		/>
-		<div class="fields">
-			<label class="deployment-field"
-				>Deployment name
-				<input bind:value={name} disabled={busy} maxlength="100" required />
-			</label>
-			<div class="grid min-w-0 grid-cols-1 gap-2">
-				<PublicationFolder
-					root={publicationRoot}
-					bind:folder={publicationPath}
-					disabled={busy}
-					error={rootError}
-				/>
+	<section aria-labelledby="create-heading">
+		<h2 id="create-heading" tabindex="-1">New deployment</h2>
+		<form class="mt-4 grid grid-cols-1 gap-4" onsubmit={create}>
+			<DeploymentTarget
+				{refs}
+				{busy}
+				loaded={refsLoaded}
+				error={refsError}
+				{lastFetched}
+				refresh={refreshRefs}
+				bind:selection={selectedRef}
+				bind:commit
+			/>
+			<div class="fields">
+				<label class="deployment-field"
+					>Deployment name
+					<input bind:value={name} disabled={busy} maxlength="100" required />
+				</label>
+				<div class="grid min-w-0 grid-cols-1 gap-2">
+					<PublicationFolder
+						root={publicationRoot}
+						bind:folder={publicationPath}
+						disabled={busy}
+						error={rootError}
+					/>
+				</div>
 			</div>
-		</div>
-		{#if error}<p role="alert" class="feedback error">{error}</p>{/if}
-		<p class="deployment-hint">
-			Creating a deployment queues publication. Check the latest job to see when it goes live.
-		</p>
-		<button
-			class="primary-action justify-self-start"
-			disabled={busy || !selectedTarget || !validPublicationPath || !publicationRoot || !!listError}
-			>Create deployment</button
-		>
-	</form>
-</section>
+			{#if error}<p role="alert" class="feedback error">{error}</p>{/if}
+			<p class="deployment-hint">
+				Creating a deployment queues publication. Check the latest job to see when it goes live.
+			</p>
+			<button
+				class="primary-action justify-self-start"
+				disabled={busy ||
+					!selectedTarget ||
+					!validPublicationPath ||
+					!publicationRoot ||
+					!!listError}>Create deployment</button
+			>
+		</form>
+	</section>
+{/if}
 
 <style>
-	section {
+	section:not([aria-labelledby='history-heading']) {
 		container-type: inline-size;
 		min-width: 0;
 		padding: clamp(16px, 2vw, 22px);
