@@ -7,6 +7,8 @@
 	import { page } from '$app/state';
 	import { tick } from 'svelte';
 	import { modalAttachment } from '#lib/modal.js';
+	import { FolderGit2, LayoutGrid, List, Plus, Search } from '@lucide/svelte';
+	import type { Deployment } from '#lib/sdk/deployments.js';
 	type Project = {
 		id: string;
 		name: string;
@@ -45,7 +47,91 @@
 	let busy = $state(false);
 	let selectedKeyId = $derived(page.url.searchParams.get('keyId') ?? '');
 	let selectedKey = $derived(repositoryKeys.find((key) => key.id === selectedKeyId));
-	let visibleProjects = $derived(projects);
+	let deployments = $state.raw<Deployment[] | null>(null);
+	let deploymentError = $state('');
+	let query = $state('');
+	let status = $state('All statuses');
+	let order = $state('Last updated');
+	let list = $state(false);
+	let term = $derived(query.trim().toLowerCase());
+	let filtered = $derived(!!term || status !== 'All statuses');
+
+	function shortcut(event: KeyboardEvent) {
+		if (
+			event.key !== '/' ||
+			event.defaultPrevented ||
+			event.isComposing ||
+			event.ctrlKey ||
+			event.metaKey ||
+			event.altKey
+		)
+			return;
+		if (
+			event.target instanceof HTMLElement &&
+			(event.target.isContentEditable ||
+				event.target.closest('input, textarea, select, dialog, [role="textbox"]'))
+		)
+			return;
+		event.preventDefault();
+		document.getElementById('project-search')?.focus();
+	}
+
+	function clearFilters() {
+		query = '';
+		status = 'All statuses';
+		document.getElementById('project-search')?.focus();
+	}
+
+	function failed(item: Deployment) {
+		return ['failed', 'deletion_failed', 'recovery_required'].includes(item.status);
+	}
+
+	function matchesStatus(item: Deployment) {
+		switch (status) {
+			case 'Live':
+				return !!item.liveCommit;
+			case 'Failed':
+				return failed(item);
+			case 'Paused':
+				return item.automationPaused;
+			default:
+				return true;
+		}
+	}
+
+	let grouped = $derived(Map.groupBy(deployments ?? [], (item) => item.projectId));
+	let visibleProjects = $derived.by(() => {
+		const matches = (text: string) => text.toLowerCase().includes(term);
+		return projects
+			.flatMap((project) => {
+				const all = grouped.get(project.id) ?? [];
+				const repositoryMatches = matches(project.name) || matches(project.url);
+				const destinations = all.filter(
+					(item) =>
+						matchesStatus(item) &&
+						(repositoryMatches || matches(item.name) || matches(item.targetName || item.commit))
+				);
+				if (!destinations.length && (!repositoryMatches || status !== 'All statuses')) return [];
+				const updated = all.reduce(
+					(time, item) => Math.max(time, Date.parse(item.updatedAt)),
+					Date.parse(project.lastFetched ?? '') || 0
+				);
+				return [{ project, destinations, updated }];
+			})
+			.sort((a, b) => {
+				const byTime =
+					order === 'Name'
+						? 0
+						: order === 'Oldest first'
+							? a.updated - b.updated
+							: b.updated - a.updated;
+				return (
+					byTime ||
+					a.project.name.localeCompare(b.project.name) ||
+					a.project.id.localeCompare(b.project.id)
+				);
+			});
+	});
 	let pendingCreate = $state<{ name: string; url: string; keyId: string } | null>(null);
 	let observedHost = $state<SshHost | null>(null);
 	let approvalError = $state('');
@@ -202,6 +288,18 @@
 		});
 	});
 	onMount(() => {
+		const disposeDeployments = sdk.resources.subscribe({
+			identity: { kind: 'deployments' },
+			read: () => sdk.deployments.list().then((result) => result.data),
+			onValue: (items, cause) => {
+				deployments = cause ? null : (items ?? []);
+				deploymentError = cause
+					? cause instanceof Error
+						? cause.message
+						: 'Could not load deployments.'
+					: '';
+			}
+		});
 		const disposeKeys = sdk.resources.subscribe({
 			identity: { kind: 'repository_keys' },
 			read: () => sdk.repositoryKeys.list().then((result) => result.data),
@@ -219,16 +317,144 @@
 			projectsRequestIdentity++;
 			disposeProjects?.();
 			disposeKeys();
+			disposeDeployments();
 		};
 	});
 </script>
 
 <svelte:head><title>Projects · Deploy Manager</title></svelte:head>
-<main class="mx-auto w-[min(100%-2rem,64rem)] py-10">
-	<h1 class="m-0 text-3xl font-semibold tracking-[-0.03em] text-[#243528]">Projects</h1>
-	<p class="mt-2 text-[#58645b]">
+<svelte:window onkeydown={shortcut} />
+<main class="mx-auto w-[min(100%-2rem,var(--content-width))] py-10">
+	<div class="flex flex-wrap items-center gap-3">
+		<h1>Projects</h1>
+		{#if projectsLoaded && !projectsReadError}<span class="rounded-full bg-(--line) px-2.5 text-sm"
+				>{projects.length}</span
+			>{/if}
+		<button
+			class="ml-auto flex items-center gap-2 rounded-lg bg-(--primary) px-4 py-2 font-semibold text-white"
+			onclick={() => document.getElementById('project-name')?.focus()}
+			><Plus size={17} />Add project</button
+		>
+	</div>
+	<p class="sr-only">
 		You’re signed in. Connect HTTPS or SSH repositories to browse branches and tags.
 	</p>
+	<section class="overview">
+		<h2 class="sr-only">Your projects</h2>
+		<div class="tools">
+			<label class="search"
+				><Search size={18} /><input
+					type="search"
+					aria-label="Search projects"
+					aria-keyshortcuts="/"
+					placeholder="Search projects…"
+					id="project-search"
+					bind:value={query}
+				/><kbd>/</kbd></label
+			>
+			<select aria-label="Filter by status" bind:value={status}>
+				<option>All statuses</option><option>Live</option><option>Failed</option><option
+					>Paused</option
+				>
+			</select>
+			<select aria-label="Sort projects" bind:value={order}>
+				<option>Last updated</option><option>Name</option><option>Oldest first</option>
+			</select>
+			<div class="views">
+				<button aria-label="Grid view" aria-pressed={!list} onclick={() => (list = false)}
+					><LayoutGrid size={17} /></button
+				>
+				<button aria-label="List view" aria-pressed={list} onclick={() => (list = true)}
+					><List size={18} /></button
+				>
+			</div>
+		</div>
+		{#if selectedKeyId}
+			<p>
+				{#if selectedKey}Showing projects using <strong>{selectedKey.name}</strong>{:else}Showing
+					projects for the selected repository key{/if}
+				<a class="underline" href="/dashboard/projects">Clear key filter</a>
+			</p>
+		{/if}
+		{#if filtered}<button
+				class="w-fit font-semibold text-(--accent) underline"
+				onclick={clearFilters}>Clear filters</button
+			>{/if}
+		{#if projectsReadError || deploymentError}
+			<div role="alert" class="rounded-lg bg-(--rose) p-3 text-(--err)">
+				{#if projectsReadError}<p>Project list could not be refreshed. {projectsReadError}</p>{/if}
+				{#if deploymentError}<p>Deployment status unavailable. {deploymentError}</p>{/if}
+				<button class="underline" onclick={() => sdk.resources.refresh()}>Try again</button>
+			</div>
+		{/if}
+		{#if !projectsReadError}
+			{#if !projectsLoaded}<p role="status">Loading projects…</p>
+			{:else if !projects.length}<p>
+					{selectedKeyId ? 'No projects use this repository key.' : 'No projects yet.'}
+				</p>
+			{:else}
+				{#if !deployments && !deploymentError}<p role="status">Loading deployments…</p>{/if}
+				{#if !visibleProjects.length && deployments}
+					<h3 role="status" class="py-8 text-center text-lg font-semibold">No matching projects</h3>
+				{:else}
+					<ul class={['cards', { list }]}>
+						{#each visibleProjects as { project, destinations, updated } (project.id)}
+							{@const path = `/dashboard/projects/${encodeURIComponent(project.id)}`}
+							<li>
+								<div class="identity">
+									<div class="flex items-center gap-2">
+										<FolderGit2 size={19} class="text-(--accent)" />
+										<h3><a href={path}>{project.name}</a></h3>
+									</div>
+									<code>{project.url}</code>
+									{#if project.warning}<p class="text-(--warn)">{project.warning}</p>{/if}
+								</div>
+								<div class="destinations">
+									{#each destinations as item (item.id)}
+										<div class="destination">
+											<div>
+												<a href={`${path}/deployments/${encodeURIComponent(item.id)}`}
+													>{item.name}</a
+												>
+												<p>{item.targetKind} <code>{item.targetName || item.commit}</code></p>
+											</div>
+											<div class="states">
+												{#if item.liveCommit}<span class="live"
+														>Live <code title={item.liveCommit}>{item.liveCommit.slice(0, 7)}</code
+														></span
+													>{:else}<span>No live release</span>{/if}
+												<span class={{ failed: failed(item) }}
+													>Latest: {item.status === 'live'
+														? 'Published'
+														: item.status.replaceAll('_', ' ')}</span
+												>
+												{#if item.targetKind === 'branch'}<span
+														class={{ paused: item.automationPaused }}
+														>{item.automationPaused ? 'Paused' : 'Automatic'}</span
+													>{/if}
+											</div>
+										</div>
+									{:else}
+										{#if deployments}<p class="p-4">No deployments</p>{/if}
+									{/each}
+								</div>
+								<div class="foot">
+									<span
+										>Git {formatBytes(project.gitCacheBytes ?? 0)} · LFS {formatBytes(
+											project.lfsCacheBytes ?? 0
+										)}</span
+									>
+									{#if updated}<time datetime={new Date(updated).toISOString()}
+											>Updated {new Date(updated).toLocaleDateString()}</time
+										>{/if}
+								</div>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			{/if}
+		{/if}
+	</section>
 	{#if error && parseRepositoryUrl(url).kind === 'ssh'}
 		<p class="mt-3 text-sm text-[#58645b]">
 			Check <a class="font-semibold text-[#214c30] underline" href="/dashboard/keys"
@@ -246,12 +472,6 @@
 		>
 			{error}
 		</p>{/if}
-	{#if projectsReadError}<p
-			role="alert"
-			class="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-		>
-			{projectsReadError}
-		</p>{/if}
 	{#if keysReadError}<p
 			role="alert"
 			class="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
@@ -263,6 +483,7 @@
 		<form class="mt-4 grid gap-4 sm:grid-cols-2" onsubmit={createProject}>
 			<label class="grid gap-1 text-sm font-medium text-[#354238]"
 				>Project name<input
+					id="project-name"
 					class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
 					bind:value={name}
 					required
@@ -349,51 +570,180 @@
 			</div>
 		</dialog>
 	{/if}
-	<section class="mt-8">
-		<h2 class="text-xl font-semibold text-[#243528]">Your projects</h2>
-		{#if selectedKeyId}
-			<div
-				class="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-[#d7ded6] bg-white p-3"
-			>
-				<p class="m-0 text-sm text-[#354238]">
-					{#if selectedKey}Showing projects using <strong>{selectedKey.name}</strong>{:else}Showing
-						projects for the selected repository key{/if}
-				</p>
-				<a class="text-sm font-semibold text-[#214c30] underline" href="/dashboard/projects"
-					>Clear key filter</a
-				>
-			</div>
-		{/if}
-		{#if projectsReadError}
-			<p class="mt-3 text-sm text-[#58645b]">
-				Project list could not be refreshed. Try reloading this page.
-			</p>
-		{:else if !projectsLoaded}
-			<p class="mt-3 text-[#58645b]" role="status">Loading projects…</p>
-		{:else if visibleProjects.length === 0}
-			<p class="mt-3 text-[#58645b]">
-				{selectedKeyId ? 'No projects use this repository key.' : 'No projects yet.'}
-			</p>
-		{:else}
-			<ul class="grid gap-3 p-0">
-				{#each visibleProjects as project (project.id)}
-					<li class="min-w-0 list-none">
-						<a
-							href={`/dashboard/projects/${encodeURIComponent(project.id)}`}
-							aria-label={project.name}
-							class="block min-w-0 rounded-lg border border-[#d7ded6] bg-white p-4 hover:bg-[#f4f7f3]"
-						>
-							<span class="block font-semibold text-[#243528]">{project.name}</span>
-							<span class="block text-sm break-all text-[#58645b]">{project.url}</span>
-							<span class="mt-1 block text-xs text-[#58645b]"
-								>Git {formatBytes(project.gitCacheBytes ?? 0)} · LFS {formatBytes(
-									project.lfsCacheBytes ?? 0
-								)}</span
-							>
-						</a>
-					</li>
-				{/each}
-			</ul>
-		{/if}
-	</section>
 </main>
+
+<style>
+	.overview,
+	.cards {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 16px;
+	}
+	.overview {
+		margin-top: 24px;
+		font-size: 14px;
+	}
+	.tools,
+	.search,
+	.views,
+	.states,
+	.foot {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.tools,
+	.states,
+	.foot {
+		flex-wrap: wrap;
+	}
+	.search,
+	.views,
+	select,
+	.cards li {
+		background: var(--paper);
+		border: 1px solid var(--line);
+		border-radius: var(--control-radius);
+		box-shadow: var(--shadow);
+	}
+	.search,
+	select {
+		padding: 0 10px;
+		min-height: 40px;
+	}
+	.search {
+		flex: 1 1 250px;
+		max-width: 440px;
+		margin-right: auto;
+		color: var(--muted);
+	}
+	.search input {
+		flex: 1;
+		min-width: 0;
+		color: var(--fg);
+	}
+	kbd {
+		padding: 0 6px;
+		border: 1px solid var(--line);
+		border-radius: 5px;
+	}
+	.views {
+		gap: 2px;
+		padding: 3px;
+	}
+	.views button {
+		padding: 7px;
+		border-radius: 6px;
+		color: var(--muted);
+	}
+	.views button[aria-pressed='true'] {
+		background: var(--soft);
+		color: var(--accent);
+	}
+	.cards li {
+		display: flex;
+		flex-direction: column;
+		border-radius: var(--card-radius);
+		color: var(--muted);
+		min-width: 0;
+	}
+	.identity,
+	.destination,
+	.foot {
+		padding: 14px 18px;
+	}
+	.destination,
+	.foot {
+		border-top: 1px solid var(--line);
+	}
+	.overview a {
+		font-weight: 700;
+		color: var(--accent);
+	}
+	.overview a:hover {
+		text-decoration: underline;
+	}
+	.identity a {
+		font-size: 17px;
+		color: var(--fg);
+	}
+	.destinations {
+		flex: 1;
+	}
+	.states {
+		margin-top: 8px;
+		font-size: 12px;
+	}
+	.states span {
+		padding: 2px 7px;
+		border-radius: 6px;
+		background: var(--faint);
+	}
+	.states .live {
+		color: var(--ok);
+		background: var(--soft);
+	}
+	.states .failed {
+		color: var(--err);
+		background: var(--rose);
+	}
+	.states .paused {
+		color: var(--warn);
+		background: var(--gold);
+	}
+	.foot {
+		justify-content: space-between;
+		font-size: 12px;
+	}
+	.list {
+		gap: 6px;
+	}
+	.list :is(.identity, .destination, .foot) {
+		padding: 8px 12px;
+	}
+	@media (max-width: 700px) {
+		.search {
+			flex-basis: 100%;
+			max-width: none;
+		}
+		select {
+			flex: auto;
+			padding: 0 4px;
+		}
+	}
+	@media (min-width: 701px) {
+		.cards:not(.list) {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+		.list li {
+			display: grid;
+			grid-template-columns: 32% 1fr;
+			align-items: center;
+		}
+		.list .foot {
+			grid-column: 1;
+			justify-content: start;
+			border: none;
+		}
+		.list .destinations {
+			grid-column: 2;
+			grid-row: 1/3;
+		}
+		.list .destination:first-child {
+			border: none;
+		}
+	}
+	@media (min-width: 1050px) {
+		.cards:not(.list) {
+			grid-template-columns: repeat(3, minmax(0, 1fr));
+		}
+		.list .destination {
+			display: grid;
+			grid-template-columns: 40% 1fr;
+			align-items: center;
+		}
+		.list .states {
+			margin: 0;
+		}
+	}
+</style>
