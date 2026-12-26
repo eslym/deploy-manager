@@ -1803,9 +1803,11 @@ try {
   if ((await page.getByRole("main").innerText()).includes("PRIVATE_HISTORY_ERROR")) throw new Error("History disclosed a server error");
   await retryHistory.press("Enter");
   const history = page.getByRole("list", { name: "Activity" });
-  for (const [name, destination] of [["Tag release", tagDeployment.id], ["Production site", deploymentID]]) {
+  for (const [name, destination, commit] of [["Tag release", tagDeployment.id, featureCommit], ["Production site", deploymentID, mainCommit]]) {
     const link = history.getByRole("link", { name }).first();
     if (await link.getAttribute("href") !== `/dashboard/projects/${id}/deployments/${destination}`) throw new Error(`History lost the destination for ${name}`);
+    const entry = await history.getByRole("listitem").filter({ hasText: name }).first().innerText();
+    if (!entry.includes("Job commit:") || !entry.includes(`Live commit: ${commit}`)) throw new Error(`History lost the job or live release for ${name}`);
   }
   await history.getByRole("button", { name: "View log" }).first().press("Enter");
   await history.locator("pre").waitFor();
