@@ -754,8 +754,9 @@
 			</section>
 			<div class="stack hooks">
 				{#key selected}
-					<WebhookSetup projectId={selected} provider="github" />
-					<WebhookSetup projectId={selected} provider="gitea" />
+					{#each ['github', 'gitea'] as const as provider (provider)}
+						<WebhookSetup projectId={selected} projectName={project?.name ?? selected} {provider} />
+					{/each}
 				{/key}
 			</div>
 		</div>
@@ -874,9 +875,6 @@
 		border-radius: var(--card-radius);
 		padding: 20px;
 		box-shadow: var(--shadow);
-	}
-	.hooks > :global(section) {
-		margin: 0;
 	}
 	dialog.app-modal {
 		width: min(100% - 32px, 32rem);

@@ -12,7 +12,16 @@
 	import { page } from '$app/state';
 	import { onDestroy, tick } from 'svelte';
 	import RollbackHistory from '#lib/components/RollbackHistory.svelte';
-	import { ArrowLeft, GitCommitHorizontal, RefreshCw, Rocket, Trash2 } from '@lucide/svelte';
+	import {
+		ArrowLeft,
+		FileText,
+		GitCommitHorizontal,
+		Pause,
+		Play,
+		RefreshCw,
+		Rocket,
+		Trash2
+	} from '@lucide/svelte';
 
 	import DeploymentTarget from '#lib/components/DeploymentTarget.svelte';
 	import { targetInput, targetKey, type Ref } from '#lib/deployment-target.js';
@@ -24,6 +33,7 @@
 	let refs = $state.raw<Ref[]>([]);
 	let refsLoaded = false;
 	let jobs = $state.raw<Job[] | null>(null);
+	let openLog = $state<string | null>(null);
 	let historyStatus = $state<'loading' | 'loaded' | 'error'>('loading');
 	let historyError = $state('');
 	let targetSelection = $state('');
@@ -342,6 +352,7 @@
 		refs = [];
 		refsLoaded = false;
 		jobs = null;
+		openLog = null;
 		historyStatus = 'loading';
 		missing = false;
 		loading = true;
@@ -737,29 +748,36 @@
 						disabled={busy}>Refresh branches and tags</button
 					>
 				</div>
-				<div class="flex flex-wrap items-start justify-between gap-3">
-					<div>
-						{#if item.targetKind === 'branch'}
-							<p class="mt-1 text-sm font-medium text-[#354238]">
+				{#if item.targetKind === 'branch'}
+					<div class="row automation">
+						<div>
+							<h3 class="font-bold" aria-live="polite">
 								{item.automationPaused
 									? 'Automatic deployment paused'
 									: 'Automatic deployment enabled'}
-							</p>
+							</h3>
 							{#if item.automationPaused}
-								<p class="mt-1 text-sm text-[#58645b]">
-									Manual Deploy remains available. Resume deploys the latest branch tip.
+								<p>
+									Pushes fetch updates without publishing. Manual Deploy publishes the latest branch
+									tip without resuming. Resume immediately queues the latest tip.
 								</p>
+							{:else}
+								<p>Pause stops matching pushes from publishing to this deployment only.</p>
 							{/if}
-						{/if}
-					</div>
-					{#if item.targetKind === 'branch'}
+						</div>
 						<button
-							class="min-h-9 rounded-lg border border-[#aeb9ae] px-3 text-sm font-semibold text-[#214c30] disabled:opacity-60"
+							class="action"
 							onclick={() => item && setAutomationPaused(item.id, !item.automationPaused)}
-							disabled={busy}>{item.automationPaused ? 'Resume' : 'Pause'}</button
+							disabled={busy}
 						>
-					{/if}
-				</div>
+							{#if item.automationPaused}
+								<Play size={15} />Resume
+							{:else}
+								<Pause size={15} />Pause
+							{/if}
+						</button>
+					</div>
+				{/if}
 				<div class="mt-4 grid min-w-0 gap-3 border-t border-[var(--line)] pt-4">
 					<h3 class="font-bold">Deployment target</h3>
 					<DeploymentTarget {refs} {busy} {item} bind:selection={targetSelection} bind:commit />
@@ -791,6 +809,7 @@
 							deploymentId={item.id}
 							deploymentName={item.name}
 							branch={item.targetName}
+							paused={item.automationPaused}
 							bind:busy
 							onqueued={refreshActiveReads}
 						/>
@@ -800,43 +819,67 @@
 			<section class="panel" id="history" aria-label={`Job history for ${item.name}`}>
 				<h2>Deployment history</h2>
 				{#if historyStatus === 'loading' && !jobs}
-					<p class="mt-2 text-sm text-[#58645b]">Loading history…</p>
+					<p class="muted">Loading history…</p>
 				{:else if historyStatus === 'error'}
-					<p role="alert" class="mt-2 text-sm text-red-800">
-						Could not load deployment history; refresh failed: {historyError} The app will retry automatically;
-						refresh the page to retry now.
+					<p role="alert" class="danger">
+						Could not load deployment history. {historyError}
 					</p>
 				{/if}
 				{#if jobs?.length}
-					<ul class="mt-3 grid gap-3 p-0">
+					<ul class="records">
 						{#each jobs as job (job.id)}
-							<li class="list-none rounded-lg border border-[#d5ddd4] bg-[#fafbf9] p-3">
-								<details>
-									<summary class="cursor-pointer font-semibold text-[#214c30]">
-										<span
-											class="inline-flex min-h-7 items-center rounded-full border border-[#aeb9ae] px-2 text-xs"
-											>{jobStatus(job)}</span
-										>
-										<span class="ml-2"
-											>{job.force ? 'Hard re-deploy' : 'Deployment'} · {new Date(
-												job.createdAt
-											).toLocaleString()}</span
-										>
-									</summary>
-									<p class="mt-2 text-sm text-[#58645b]">Commit: <code>{job.commit}</code></p>
-									<p class="mt-1 text-xs text-[#58645b]">
-										Updated {new Date(job.updatedAt).toLocaleString()}
+							{@const expanded = openLog === job.id}
+							{@const failed = ['failed', 'interrupted'].includes(job.status)}
+							<li>
+								<div class="record">
+									<span class={['pill', { good: job.status === 'succeeded', failed }]}
+										>{jobStatus(job)}</span
+									>
+									<strong>{job.force ? 'Hard re-deploy' : 'Deployment'}</strong>
+									<span class="commit muted">
+										<GitCommitHorizontal size={16} />
+										{#if job.commit}
+											<code title={job.commit}>{job.commit.slice(0, 8)}</code>
+										{:else}
+											No commit recorded
+										{/if}
+									</span>
+									<time class="muted" datetime={job.createdAt}
+										>{new Date(job.createdAt).toLocaleString()}</time
+									>
+									<button
+										class="action"
+										aria-expanded={expanded}
+										onclick={() => (openLog = expanded ? null : job.id)}
+										><FileText size={15} />{expanded ? 'Hide log' : 'View log'}</button
+									>
+								</div>
+								{#if failed}
+									<p class="danger">
+										This attempt left live files unchanged.
+										{#if /ancestor|ancestry/i.test(job.log)}
+											Refresh branch history and choose an ancestor of the latest branch tip.
+										{:else if /LFS/i.test(job.log)}
+											Check that the required Git LFS files are available and the endpoint is
+											approved.
+										{:else if !job.commit || /commit.*(missing|unavailable|not found)/i.test(job.log)}
+											Refresh branches and tags and check that the target commit is available.
+										{/if}
 									</p>
-									<h5 class="mt-3 mb-1 text-sm font-semibold text-[#354238]">Job log</h5>
-									<pre
-										class="m-0 max-h-72 overflow-auto rounded bg-[#eef2ec] p-3 text-xs whitespace-pre-wrap">{job.log ||
-											'No log output.'}</pre>
-								</details>
+								{/if}
+								{#if expanded}
+									<div class="log">
+										<h3 class="font-bold">Job log</h3>
+										{#if job.commit}<p>Commit: <code>{job.commit}</code></p>{/if}
+										<p class="muted">Updated {new Date(job.updatedAt).toLocaleString()}</p>
+										<pre>{job.log || 'No log output.'}</pre>
+									</div>
+								{/if}
 							</li>
 						{/each}
 					</ul>
 				{:else if historyStatus === 'loaded'}
-					<p class="mt-2 text-sm text-[#58645b]">No deployment history yet.</p>
+					<p class="muted">No deployment history yet.</p>
 				{/if}
 			</section>
 			<button
@@ -942,6 +985,53 @@
 	}
 	.muted {
 		color: var(--muted);
+	}
+	.automation {
+		background: var(--faint);
+		border-radius: var(--control-radius);
+		padding: 1rem;
+	}
+	.automation > div {
+		flex: 1 1 24rem;
+	}
+	.records li {
+		border-top: 1px solid var(--line);
+		padding: 0.75rem 0;
+		overflow-wrap: anywhere;
+	}
+	.record {
+		display: grid;
+		grid-template-columns: 8rem 1fr 1fr 1.5fr auto;
+		gap: 0.5rem;
+		align-items: center;
+		justify-items: start;
+	}
+	.log,
+	.records p {
+		margin-top: 0.5rem;
+	}
+	pre {
+		margin-top: 0.75rem;
+		max-height: 18rem;
+		overflow: auto;
+		white-space: pre-wrap;
+		background: var(--faint);
+		border-radius: var(--control-radius);
+		padding: 0.75rem;
+		font-size: 12px;
+	}
+	@media (max-width: 52rem) {
+		.record {
+			grid-template-columns: minmax(0, 1fr) auto;
+		}
+		.record time {
+			grid-column: 1 / -1;
+		}
+		.record button {
+			grid-column: 2;
+			grid-row: 2;
+			justify-self: end;
+		}
 	}
 	.back,
 	.action {

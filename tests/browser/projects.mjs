@@ -622,7 +622,7 @@ try {
   await page.getByRole("heading", { name: "Fixture site", exact: true }).waitFor();
   if (!(await page.title()).includes("Fixture site")) throw new Error("project detail lacks its own page title");
   await page.getByRole("heading", { name: "Branches and tags" }).waitFor({ timeout: 30000 });
-  await page.getByRole("region", { name: "GitHub webhook", exact: true }).getByRole("alert").filter({ hasText: "The request could not be completed. Try again." }).waitFor();
+  await page.getByRole("region", { name: "GitHub webhook", exact: true }).getByRole("alert").filter({ hasText: "Could not load GitHub webhook settings." }).waitFor();
   if (await page.getByRole("region", { name: "Gitea webhook", exact: true }).getByRole("alert").count()) {
     throw new Error("a GitHub settings failure incorrectly affected Gitea settings");
   }
@@ -838,22 +838,46 @@ try {
   if (crossOriginGitea !== 403) throw new Error(`cross-origin Gitea rotation returned ${crossOriginGitea}`);
   milestone("configure and rotate Gitea webhook");
   const giteaWebhook = page.getByRole("region", { name: "Gitea webhook", exact: true });
-  await giteaWebhook.getByRole("button", { name: "Set up webhook", exact: true }).click();
-  await giteaWebhook.getByRole("heading", { name: "Add this webhook in Gitea" }).waitFor();
-  const webhookSecret = () => giteaWebhook.locator("dl > div").filter({ has: page.locator("dt", { hasText: /^Secret$/ }) }).locator("code").innerText();
-  const firstGiteaSecret = await webhookSecret();
-  if (!firstGiteaSecret) throw new Error("Gitea setup did not show a signing secret");
+  const hookButton = name => giteaWebhook.getByRole("button", { name, exact: true });
+  await githubWebhook.getByText(`https://${appListen}/webhooks/github/${id}`, { exact: true }).waitFor();
   await giteaWebhook.getByText(`https://${appListen}/webhooks/gitea/${id}`, { exact: true }).waitFor();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: { async writeText(text) {
+      if (window.denyCopy) throw new Error("Clipboard unavailable");
+      window.lastCopy = text;
+    } } });
+  });
+  await hookButton("Copy URL").press("Enter");
+  if (await page.evaluate(() => window.lastCopy) !== `https://${appListen}/webhooks/gitea/${id}`) throw new Error("Wrong webhook URL copied");
+  await hookButton("Set up webhook").press("Enter");
+  async function copyMaskedSecret() {
+    await hookButton("Reveal secret").waitFor();
+    await hookButton("Copy secret").press("Enter");
+    const value = await page.evaluate(() => window.lastCopy);
+    if (!value || value.startsWith("https:") || (await page.content()).includes(value)) throw new Error("Secret not copied securely");
+    return value;
+  }
+  const firstGiteaSecret = await copyMaskedSecret();
+  await githubWebhook.getByRole("button", { name: "Set up webhook" }).waitFor();
+  await page.evaluate(() => window.denyCopy = true);
+  await hookButton("Copy secret").click();
+  await giteaWebhook.getByText(/Copy was unavailable/i).waitFor();
+  await page.evaluate(() => window.denyCopy = false);
+  await page.getByRole("button", { name: "Switch to dark theme" }).press("Enter");
+  await page.setViewportSize({ width: 360, height: 780 });
+  await hookButton("Reveal secret").press("Enter");
+  if (!(await giteaWebhook.innerText()).includes(firstGiteaSecret)) throw new Error("Manual secret copy unavailable");
+  if (await giteaWebhook.evaluate(el => el.scrollWidth > el.clientWidth || el.getBoundingClientRect().right > innerWidth)) throw new Error("Webhook settings overflow on mobile");
+  await hookButton("Hide secret").press("Enter");
+  if ((await page.content()).includes(firstGiteaSecret)) throw new Error("Hidden secret left in document");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
   milestone("synchronize webhook settings in a second dashboard tab");
   const secondTab = await context.newPage();
   let secondTabWebhookReads = 0;
   const secondTabSockets = [];
   await secondTab.routeWebSocket(/\/api\/events$/, route => {
     secondTabSockets.push(route);
-    if (secondTabSockets.length === 1) {
-      void route.close({ code: 1011, reason: "test interrupted connection" });
-      return;
-    }
     route.connectToServer();
   });
   secondTab.on("request", request => {
@@ -864,6 +888,7 @@ try {
   const secondGiteaWebhook = secondTab.getByRole("region", { name: "Gitea webhook", exact: true });
   await secondGiteaWebhook.getByRole("button", { name: "Rotate secret", exact: true }).waitFor();
   const readsBeforeRecovery = secondTabWebhookReads;
+  await secondTabSockets[0].close({ code: 1011, reason: "test interrupted connection" });
   await waitFor(() => secondTabSockets.length > 1, "second-tab WebSocket reconnect after interruption");
   await waitFor(() => secondTabWebhookReads > readsBeforeRecovery, "active settings refresh after reconnect");
   const initialSecondTabReads = secondTabWebhookReads;
@@ -873,29 +898,46 @@ try {
     const body = JSON.stringify({ ref: "refs/heads/browser-unmatched", after: "a".repeat(40), deleted: false });
     return httpsRequestStatus("127.0.0.1", 18440, `/webhooks/gitea/${id}`, "POST", body, { "Content-Type": "application/json", "X-Gitea-Delivery": delivery, "X-Gitea-Event": "push", "X-Gitea-Signature": createHmac("sha256", secret).update(body).digest("hex") });
   }
-  if (await sendGitea(firstGiteaSecret, "browser-gitea-initial") !== 200) throw new Error("initial Gitea secret did not authenticate a push");
+  await hookButton("Done").click();
+  await hookButton("Reveal secret").waitFor({ state: "detached" });
+  let rotationWarning = "";
+  page.once("dialog", dialog => {
+    rotationWarning = dialog.message();
+    return dialog.dismiss();
+  });
+  await hookButton("Rotate secret").press("Enter");
+  if (!rotationWarning.includes("Fixture site") || !rotationWarning.includes("Gitea") || !rotationWarning.includes("invalidates")) throw new Error("Incomplete rotation warning");
+  if (await sendGitea(firstGiteaSecret, "browser-gitea-initial") !== 200) throw new Error("Cancelled rotation changed the Gitea secret");
   page.once("dialog", dialog => dialog.accept());
   await giteaWebhook.getByRole("button", { name: "Rotate secret", exact: true }).click();
-  await waitFor(async () => (await webhookSecret()) !== firstGiteaSecret, "rotated Gitea secret");
+  const rotatedGiteaSecret = await copyMaskedSecret();
   await waitFor(() => secondTabWebhookReads > initialSecondTabReads, "second-tab webhook settings refresh after rotation");
-  const rotatedGiteaSecret = await webhookSecret();
-  if (!rotatedGiteaSecret) throw new Error("Gitea rotation did not show a new secret");
-  if ((await secondTab.locator("body").innerText()).includes(rotatedGiteaSecret)) {
+  if ((await secondTab.content()).includes(rotatedGiteaSecret) || await secondGiteaWebhook.getByRole("button", { name: "Reveal secret" }).count()) {
     throw new Error("webhook rotation secret was exposed in the second tab");
   }
+  const secondGithub = secondTab.getByRole("region", { name: "GitHub webhook", exact: true });
+  await secondGithub.getByRole("button", { name: "Set up webhook" }).click();
+  await secondGithub.getByRole("button", { name: "Reveal secret" }).waitFor();
+  await githubWebhook.getByRole("button", { name: "Rotate secret" }).waitFor();
+  if (await githubWebhook.getByRole("button", { name: "Reveal secret" }).count()) throw new Error("Another tab can reveal GitHub secret");
+  await hookButton("Reveal secret").click();
+  if (!(await giteaWebhook.innerText()).includes(rotatedGiteaSecret)) throw new Error("GitHub update replaced Gitea secret");
   // Return Chromium's foreground frame rate to the page driving the remaining actions.
   await secondTab.close();
   if (await sendGitea(firstGiteaSecret, "browser-gitea-old") !== 401) throw new Error("old Gitea secret still authenticated after rotation");
   if (await sendGitea(rotatedGiteaSecret, "browser-gitea-new") !== 200) throw new Error("rotated Gitea secret did not authenticate a push");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "Fixture site", exact: true }).waitFor();
+  await giteaWebhook.getByRole("button", { name: "Rotate secret", exact: true }).waitFor();
+  if ((await page.content()).includes(rotatedGiteaSecret) || await hookButton("Reveal secret").count()) throw new Error("Gitea secret remained after dashboard reload");
   if (process.env.LIVE_UPDATES_ONLY === "true") {
     console.log("combined-binary live-update browser slice passed: socket recovery, second-tab webhook refresh, and secret isolation");
     throw focusedOutcomesComplete;
   }
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await page.getByRole("heading", { name: "Fixture site", exact: true }).waitFor();
-  await giteaWebhook.getByRole("button", { name: "Rotate secret", exact: true }).waitFor();
-  if ((await page.locator("body").innerText()).includes(rotatedGiteaSecret)) throw new Error("Gitea secret remained after dashboard reload");
   milestone("create branch deployment");
+  // A completion event may invalidate the initial read before its response arrives.
+  const emptyJobs = { status: 200, contentType: "application/json", body: JSON.stringify({ code: "job.listed", message: "Jobs loaded.", data: [] }) };
+  let showingEmptyHistory = true;
   let releaseJobHistory;
   const jobHistoryRequest = new Promise(resolveRequest => {
     page.route("**/api/deployments/*/jobs", async route => {
@@ -906,6 +948,7 @@ try {
         await release;
         return;
       }
+      if (showingEmptyHistory) return route.fulfill(emptyJobs);
       await route.continue();
     });
   });
@@ -959,11 +1002,12 @@ try {
     if (await productionHistory.getByText("No deployment history yet.", { exact: true }).count()) throw new Error("pending deployment history was shown as empty");
   }
   finishJobHistory();
-  await delayedHistoryRoute.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ code: "job.listed", message: "Jobs loaded.", data: [] }) });
+  await delayedHistoryRoute.fulfill(emptyJobs);
   if (process.env.DEPLOYMENT_LIVE_ONLY !== "true") {
     await productionHistory.getByText("No deployment history yet.", { exact: true }).waitFor();
     if (await productionHistory.getByText("No deployment jobs recorded yet.", { exact: true }).count()) throw new Error("outdated deployment history empty message remained visible");
   }
+  showingEmptyHistory = false;
   let failHistoryRoute;
   const failedHistoryRequest = new Promise(resolveRequest => { failHistoryRoute = resolveRequest; });
   if (process.env.DEPLOYMENT_LIVE_ONLY !== "true") {
@@ -1065,8 +1109,11 @@ try {
   await waitFor(async () => await historyItems.count() > historyBeforeDeploy.length, "new deployment job in visible history");
   const latestJob = historyItems.first();
   await latestJob.getByText(/Succeeded|No changes/, { exact: false }).waitFor();
-  await latestJob.locator("summary").click();
+  if (await latestJob.getByText(/Already live at this commit|Published successfully/).count()) throw new Error("history rendered log contents before the request");
+  await latestJob.getByRole("button", { name: /View log/i }).press("Enter");
   await latestJob.getByText(/Already live at this commit|Published successfully/).waitFor();
+  await latestJob.getByRole("button", { name: "Hide log" }).press("Space");
+  await latestJob.getByRole("button", { name: "View log" }).waitFor();
   if (deploymentViewSockets.filter(socket => !socket.isClosed()).length !== 1) throw new Error("views opened more than one active live-update socket");
   if (process.env.DEPLOYMENT_LIVE_ONLY === "true") {
     console.log("combined-binary live deployment browser slice passed: shared socket, committed/terminal updates, and no healthy polling");
@@ -1154,20 +1201,34 @@ try {
     await history.getByRole("button", { name: "Search", exact: true }).click();
     if ((await searched).status() !== 200) throw new Error("rollback history search failed");
     milestone(`select rollback commit: ${title}`);
-    await history.getByRole("button", { name: `Roll back to ${commit.slice(0, 12)}`, exact: true }).click();
+    const chooseCommit = history.getByRole("button", { name: `Roll back to ${commit.slice(0, 12)}`, exact: true });
+    const desktop = page.viewportSize();
+    await page.getByRole("button", { name: "Switch to dark theme" }).click();
+    await page.setViewportSize({ width: 360, height: 740 });
+    await chooseCommit.press("Enter");
+    const review = page.getByRole("dialog", { name: /Roll back/ });
+    await review.getByText(commit, { exact: true }).waitFor();
+    if (!await review.evaluate(node => node.matches(":modal") && node.contains(document.activeElement))) throw new Error("rollback review did not receive modal focus");
+    if (await review.evaluate(node => node.scrollWidth > node.clientWidth || document.documentElement.scrollWidth > innerWidth)) throw new Error("rollback review overflowed on mobile");
     await history.getByRole("radio", { name: /Temporary rollback/ }).waitFor();
     // Cancellation must not publish; the next confirmation uses the full ID.
-    await history.getByRole("button", { name: "Cancel", exact: true }).click();
-    await history.getByRole("button", { name: `Roll back to ${commit.slice(0, 12)}`, exact: true }).click();
+    await page.keyboard.press("Escape");
+    await review.waitFor({ state: "detached" });
+    await waitFor(() => chooseCommit.evaluateAll(buttons => buttons.includes(document.activeElement)), "rollback focus restoration");
+    await chooseCommit.press("Enter");
+    await review.waitFor();
+    await page.setViewportSize(desktop);
     if (title === "main") {
       const rollbackURL = `**/api/deployments/${deploymentID}/rollback`;
       for (const [label, body] of [["malformed JSON", "{RAW_ROLLBACK_ERROR"], ["null response", "null"], ["missing job ID", "{}"], ["non-string job ID", '{"jobId":42}'], ["blank job ID", '{"jobId":"   "}']]) {
         milestone(`reject rollback acceptance: ${label}`);
         await page.route(rollbackURL, route => route.fulfill({ status: 202, contentType: "application/json", body }));
         try {
-          const invalidResponse = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/rollback`));
-          await history.getByRole("button", { name: "Confirm temporary rollback", exact: true }).click();
-          if ((await invalidResponse).status() !== 202) throw new Error("invalid rollback acceptance fixture did not run");
+          const [invalidResponse] = await Promise.all([
+            page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/rollback`)),
+            review.getByRole("button", { name: "Confirm temporary rollback", exact: true }).click()
+          ]);
+          if (invalidResponse.status() !== 202) throw new Error("invalid rollback acceptance fixture did not run");
           const rollbackAlert = history.getByRole("alert");
           await rollbackAlert.waitFor();
           if (!(await rollbackAlert.innerText()).includes("Could not confirm")) throw new Error(`${label} did not show an uncertain rollback outcome`);
@@ -1195,6 +1256,7 @@ try {
     if (title === "feature search" && (await readFile(join(publishedPath, "asset.dat"), "utf8")) !== "fixture hydrated LFS asset\n") throw new Error("rollback did not recreate LFS content");
     const state = await page.evaluate(async id => (await (await fetch("/api/deployments")).json()).data.find(item => item.id === id), deploymentID);
     if (state.targetKind !== "branch" || state.targetName !== "feature/search" || state.liveCommit !== commit) throw new Error("temporary rollback changed the branch target");
+    await page.getByRole("button", { name: "Switch to light theme" }).click();
   }
   milestone("confirm permanent rollback behavior");
   await history.getByLabel("Search commits").fill("");
@@ -1375,7 +1437,7 @@ try {
     try { return (await readFile(join(tagPath, "index.html"), "utf8")) === "<!doctype html><title>feature search</title>\n"; } catch { return false; }
   }, "tag-target publication from the dashboard");
   const tagCard = page.getByRole("main");
-  if (await tagCard.getByRole("button", { name: /^(Pause|Resume)$/ }).count()) throw new Error("tag deployment showed branch-only automation controls");
+  if (await tagCard.getByRole("button", { name: /^(Pause|Resume|Rollback)$/ }).count()) throw new Error("tag deployment showed branch-only automation controls");
   const tagIdentity = (await stat(tagPath)).ino;
   const hardRedeployResponse = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${tagDeployment.id}/hard-redeploy`));
   await confirmPublication(page, tagPath, /(?=.*tag)(?=.*unchanged)/is, "Hard re-deploy");
@@ -1515,6 +1577,28 @@ try {
   await observedAttempt.getByText("Failed", { exact: true }).waitFor();
   await observedLive.getByText(mainCommit).waitFor();
   await observer.close();
+
+  milestone("failed permanent rollback preserves live files and pause after reload");
+  // The UI confirmation was exercised above. Queue against the offline fixture
+  // independently so the reload must recover the failed job without local state.
+  const failedRollbackId = await page.evaluate(async ({ deploymentID, mainCommit }) => {
+    const response = await fetch(`/api/deployments/${deploymentID}/rollback`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ commit: mainCommit, permanent: true })
+    });
+    if (response.status !== 202) throw new Error(`rollback request returned ${response.status}`);
+    return (await response.json()).data.jobId;
+  }, { deploymentID, mainCommit });
+  await waitFor(async () => {
+    const jobs = await page.evaluate(async id => (await (await fetch(`/api/deployments/${id}/jobs`)).json()).data, deploymentID);
+    return jobs[0]?.id === failedRollbackId && jobs[0].status === "failed";
+  }, "rollback failure while upstream offline");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByText("Automatic deployment paused", { exact: true }).waitFor();
+  await liveRelease.getByText(mainCommit).waitFor();
+  await latestJob.getByText("Failed", { exact: true }).waitFor();
+  await latestJob.getByRole("button", { name: "View log" }).click();
+  await latestJob.locator("pre").filter({ hasText: /current live files were kept/i }).waitFor();
 
   milestone("create SSH key, approve host, create SSH project");
   await page.getByRole("link", { name: "Repository keys", exact: true }).click();
@@ -1949,7 +2033,7 @@ try {
   await page.waitForTimeout(150);
   if (!failedDeployAction || !(await commitCard.getByRole("alert").count())) throw new Error("successful refs fetch hid an unrelated deploy error");
   await page.unroute(`**/api/deployments/${sshDeployment.body.id}/deploy`);
-  if (await commitCard.getByRole("button", { name: /^(Pause|Resume)$/ }).count()) throw new Error("commit deployment showed branch-only automation controls");
+  if (await commitCard.getByRole("button", { name: /^(Pause|Resume|Rollback)$/ }).count()) throw new Error("commit deployment showed branch-only automation controls");
   milestone("deployment and project deletion confirmation");
   await page.getByRole("button", { name: "Delete deployment", exact: true }).click();
   await page.getByRole("dialog").getByText(movedPath).waitFor();
