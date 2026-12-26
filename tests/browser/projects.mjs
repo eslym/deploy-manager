@@ -1123,7 +1123,7 @@ try {
     await chooseCommit.press("Enter");
     const review = page.getByRole("dialog", { name: /Roll back/ });
     await review.getByText(commit, { exact: true }).waitFor();
-    await assertModalDialog(review);
+    if (!await review.evaluate(node => node.matches(":modal") && node.contains(document.activeElement))) throw new Error("rollback review did not receive modal focus");
     if (await review.evaluate(node => node.scrollWidth > node.clientWidth || document.documentElement.scrollWidth > innerWidth)) throw new Error("rollback review overflowed on mobile");
     await history.getByRole("radio", { name: /Temporary rollback/ }).waitFor();
     // Cancellation must not publish; the next confirmation uses the full ID.
@@ -1131,7 +1131,7 @@ try {
     await review.waitFor({ state: "detached" });
     await waitFor(() => chooseCommit.evaluateAll(buttons => buttons.includes(document.activeElement)), "rollback focus restoration");
     await chooseCommit.press("Enter");
-    await review.waitFor().catch(async error => { throw new Error(`${error}: ${await page.locator("main").innerText()}`); });
+    await review.waitFor();
     await page.setViewportSize(desktop);
     if (title === "main") {
       const rollbackURL = `**/api/deployments/${deploymentID}/rollback`;
@@ -1139,9 +1139,11 @@ try {
         milestone(`reject rollback acceptance: ${label}`);
         await page.route(rollbackURL, route => route.fulfill({ status: 202, contentType: "application/json", body }));
         try {
-          const invalidResponse = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/rollback`));
-          await history.getByRole("button", { name: "Confirm temporary rollback", exact: true }).click();
-          if ((await invalidResponse).status() !== 202) throw new Error("invalid rollback acceptance fixture did not run");
+          const [invalidResponse] = await Promise.all([
+            page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/rollback`)),
+            review.getByRole("button", { name: "Confirm temporary rollback", exact: true }).click()
+          ]);
+          if (invalidResponse.status() !== 202) throw new Error("invalid rollback acceptance fixture did not run");
           const rollbackAlert = history.getByRole("alert");
           await rollbackAlert.waitFor();
           if (!(await rollbackAlert.innerText()).includes("Could not confirm")) throw new Error(`${label} did not show an uncertain rollback outcome`);
@@ -1495,9 +1497,11 @@ try {
   await page.getByRole("button", { name: "Rollback", exact: true }).click();
   await history.getByRole("button", { name: `Roll back to ${mainCommit.slice(0, 12)}` }).click();
   await history.getByRole("radio", { name: /Permanent rollback/ }).check();
-  const failureRequest = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/rollback`));
-  await history.getByRole("button", { name: "Confirm permanent rollback" }).click();
-  const failedRollbackId = (await (await failureRequest).json()).data.jobId;
+  const [failureRequest] = await Promise.all([
+    page.waitForResponse(response => response.url().endsWith(`/api/deployments/${deploymentID}/rollback`), { timeout: 20000 }),
+    page.getByRole("dialog").getByRole("button", { name: "Confirm permanent rollback", exact: true }).press("Enter")
+  ]);
+  const failedRollbackId = (await failureRequest.json()).data.jobId;
   await waitFor(async () => {
     const jobs = await page.evaluate(async id => (await (await fetch(`/api/deployments/${id}/jobs`)).json()).data, deploymentID);
     return jobs[0]?.id === failedRollbackId && jobs[0].status === "failed";
