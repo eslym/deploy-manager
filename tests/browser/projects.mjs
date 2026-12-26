@@ -2209,6 +2209,11 @@ try {
     return response.status;
   }, [movePath, movedPath]);
   if (![200, 409].includes(noOpMove) || (await stat(movedPath)).ino !== identityBeforeNoOp || (await readFile(join(movedPath, "index.html"), "utf8")) !== originalContent) throw new Error(`same-destination move changed the publication (HTTP ${noOpMove})`);
+  // The filesystem and jobs API can lead the deployment subscription. Start
+  // the next review from the settled version so a late update cannot cancel it.
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await commitCard.getByText(`Publication path: ${movedPath}`, { exact: true }).waitFor();
+  await commitCard.getByRole("region", { name: "Latest attempt" }).getByText("Succeeded", { exact: true }).waitFor();
   let failedDeployAction = false;
   await page.route(`**/api/deployments/${sshDeployment.body.id}/deploy`, async route => {
     failedDeployAction = true;
