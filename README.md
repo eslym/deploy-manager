@@ -369,6 +369,9 @@ targets. The private HTTP endpoints exist to support the embedded dashboard.
 
 ## Development and tests
 
+The [dashboard design guide](docs/ui/README.md) includes the proposed visual
+language and a standalone, interactive prototype with sample projects.
+
 The [internal HTTP API reference](docs/internal-api.md) documents the SPA/Go
 contracts, authentication flows, webhook ingestion, and implementation pointers
 for maintainers. These endpoints are not a supported public API.
