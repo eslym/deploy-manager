@@ -73,7 +73,7 @@ export function createCredentialFlow(purpose: 'registration' | 'recovery') {
 				state.statusMessage =
 					cause instanceof CredentialFlowError
 						? cause.message
-						: `Secure ${purpose === 'registration' ? 'registration' : 'recovery'} could not be initialized or completed. Check that JavaScript and WebAssembly are enabled, then reload and try again.`;
+						: `Secure ${purpose} could not be initialized or completed. Check that JavaScript and WebAssembly are enabled, then reopen the original link.`;
 			} finally {
 				password = '';
 				passwordField.value = '';
@@ -93,7 +93,7 @@ export async function registerCredential(
 		await opaque.ready;
 		if (typeof opaque.client?.startRegistration !== 'function') {
 			throw new CredentialFlowError(
-				`Secure ${purpose} could not start. Check that JavaScript and WebAssembly are enabled, then reload this page.`
+				`Secure ${purpose} could not start. Check that JavaScript and WebAssembly are enabled, then reopen the original link.`
 			);
 		}
 
@@ -144,7 +144,7 @@ async function send<T>(
 	} catch (error) {
 		if (serverErrorCode(error) === 'auth.registration_expired') {
 			throw new CredentialFlowError(
-				`This ${purpose === 'registration' ? 'setup' : 'recovery'} link has expired or was already used. Ask an administrator for a new one.`
+				`This ${purpose === 'registration' ? 'setup' : 'recovery'} link is invalid, has expired or was already used. Ask an administrator for a new one.`
 			);
 		}
 		throw new CredentialFlowError(

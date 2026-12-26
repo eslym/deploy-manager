@@ -16,6 +16,61 @@ let browser;
 let serverOutput = "";
 let testPassword = "Correct horse battery staple 2026!";
 
+function watchCredentialSecrets(page, ...secrets) {
+  let disclosed = false;
+  const inspect = text => { disclosed ||= secrets.some(secret => text.includes(secret)); };
+  page.on("console", message => inspect(message.text()));
+  page.on("pageerror", error => inspect(error.message));
+  page.on("request", request => {
+    inspect(request.url());
+    inspect(request.headers().referer || "");
+  });
+  return async () => {
+    inspect(await page.locator("body").innerText());
+    if (disclosed) throw new Error("Credential secret exposed in page, logs or resource requests");
+  };
+}
+
+async function checkCredentialForm(context, link, title, action) {
+  const probe = await context.newPage();
+  const { origin, pathname, hash } = new URL(link);
+  const assertPrivate = watchCredentialSecrets(probe, hash.slice(1), "short-test");
+  let posts = 0;
+  probe.on("request", request => {
+    if (request.method() === "POST") posts++;
+  });
+  await probe.goto(origin + pathname);
+  await probe.getByText(/link is incomplete/).waitFor();
+  for (const theme of ["dark", "light"]) {
+    await probe.evaluate(value => localStorage.setItem("theme", value), theme);
+    for (const width of [320, 1280]) {
+      await probe.setViewportSize({ width, height: 800 });
+      await probe.goto(origin);
+      await probe.goto(link);
+      const field = probe.locator('input[autocomplete="new-password"]');
+      await field.waitFor();
+      await probe.getByRole("heading", { name: title }).waitFor();
+      if (new URL(probe.url()).hash || await field.evaluate(node => getComputedStyle(node).colorScheme) !== theme)
+        throw new Error(`${title} lost theme or retained fragment`);
+      await probe.keyboard.press("Tab");
+      if (!await field.evaluate(node => node.matches(":focus-visible"))) throw new Error("Password field lacks keyboard focus");
+      await probe.keyboard.type("short-test");
+      await probe.keyboard.press("Tab");
+      const submit = probe.getByRole("button", { name: action });
+      if (!await submit.evaluate(node => node.matches(":focus-visible"))) throw new Error("Submit lacks keyboard focus");
+      await probe.keyboard.press("Enter");
+      await probe.getByRole("status").filter({ hasText: /at least 12 characters/ }).waitFor({ timeout: 3000 });
+      if (!await field.evaluate(node => !node.value && node.matches(":focus"))) throw new Error("Validation did not reset and focus password");
+      await assertFitsViewport(probe, title, submit);
+      await assertPrivate();
+      await probe.goto(origin + pathname);
+      await probe.getByText(/link is incomplete/).waitFor();
+    }
+  }
+  if (posts) throw new Error("Invalid password submitted");
+  await probe.close();
+}
+
 function redact(value, grant = "") {
   let text = String(value);
   if (grant) text = text.replaceAll(grant, "<REDACTED>");
@@ -211,6 +266,7 @@ try {
   if (noGrantPosts !== 0) throw new Error("missing grant fell back to an unprotected registration request");
   await noGrantPage.close();
 
+  await checkCredentialForm(context, link, "Create administrator", "Create account");
   const expiredSetup = spawnSync(executable, ["setup", "--data", dir, "--listen", listen, "--grant-ttl", "1s"], { cwd: dir, encoding: "utf8" });
   if (expiredSetup.status !== 0) throw new Error(expiredSetup.stderr || "short-lived setup grant could not be issued");
   const expiredSetupLink = expiredSetup.stdout.trim();
@@ -231,6 +287,7 @@ try {
   await expiredGrantPage.close();
 
   const invalidGrantPage = await context.newPage();
+  const assertInvalidPrivate = watchCredentialSecrets(invalidGrantPage, "invalid-registration-grant", testPassword);
   let invalidGrantPosts = 0;
   invalidGrantPage.on("request", request => {
     if (request.method() === "POST") invalidGrantPosts++;
@@ -243,6 +300,7 @@ try {
   await invalidGrantPage.getByText(/expired or was already used/).waitFor({ timeout: 30000 });
   if (invalidGrantPosts !== 1) throw new Error("invalid registration grant did not fail through one protected OPAQUE request");
   if (await invalidGrantPage.getByLabel("Password").inputValue()) throw new Error("invalid grant left password in the registration form");
+  await assertInvalidPrivate();
   await invalidGrantPage.close();
 
   // A malformed successful response must fail closed through the registration
@@ -267,6 +325,7 @@ try {
   const page = await context.newPage();
   const postedBodies = [];
   const registrationRequests = [];
+  const assertSetupPrivate = watchCredentialSecrets(page, grant, testPassword);
   const grantFragmentAtProtectedStart = [];
   const pageErrors = [];
   const failedScripts = [];
@@ -348,6 +407,7 @@ try {
   await page.getByLabel("Password").fill(testPassword);
   await page.getByRole("button", { name: "Create account" }).click();
   await page.getByText("Administrator account created. You can close this page.").waitFor({ timeout: 60000 });
+  await assertSetupPrivate();
   await page.waitForTimeout(50);
   if (pageCryptoLoads <= largeBundlesBeforeSubmit) throw new Error("OPAQUE bundle was not loaded when registration started");
   if (JSON.stringify(finishRaceStatuses) !== JSON.stringify([200, 410])) throw new Error(`grant consumption race was not single-use: ${finishRaceStatuses}`);
@@ -377,7 +437,8 @@ try {
   });
   if (signupClosed.status !== 410) throw new Error(`registration remained open after account creation: ${signupClosed.status}`);
   const issuedTokens = [grant, initialGrant, new URL(failedInitLink).hash.slice(1)];
-  if (issuedTokens.some(token => serverOutput.includes(token))) throw new Error("setup grants appeared in routine application logs");
+  if ([...issuedTokens, testPassword, "short-test", "invalid-registration-grant", new URL(expiredSetupLink).hash.slice(1)].some(token => serverOutput.includes(token)))
+    throw new Error("Setup secrets appeared in routine application logs");
 
   server.kill("SIGTERM");
   await once(server, "exit");
@@ -849,7 +910,10 @@ try {
   const recoveryGrant = recoveryURL.hash.slice(1);
   if (recoveryURL.pathname !== "/recover" || recoveryURL.origin !== secureOrigin || !recoveryGrant || recoveryURL.search) throw new Error("recovery CLI did not issue a fragment-only recovery URL");
   const recoveryContext = await browser.newContext({ ignoreHTTPSErrors: true });
+  await checkCredentialForm(recoveryContext, recoveryLink, "Recover administrator", "Replace password");
   const recoveryPage = await recoveryContext.newPage();
+  const recoveredPassword = "Recovered with a stronger password 2026!";
+  const assertRecoveryPrivate = watchCredentialSecrets(recoveryPage, recoveryGrant, recoveredPassword);
   const recoveryBodies = [];
   const recoveryURLs = [];
   const recoveryRequests = [];
@@ -873,12 +937,12 @@ try {
   await recoveryPage.getByLabel("Replace password").waitFor({ state: "visible", timeout: 30000 });
   await recoveryPage.waitForFunction(() => location.hash === "", null, { timeout: 10000 });
   if (recoveryPage.url().includes(recoveryGrant)) throw new Error("recovery grant remained in the visible URL");
-  const recoveredPassword = "Recovered with a stronger password 2026!";
   await recoveryPage.getByLabel("Replace password").fill(recoveredPassword);
   const injectedFailure = spawnSync("go", ["run", join(root, "tests/fault/sqlite-trigger.go"), join(dir, "state.sqlite"), "install"], { cwd: root, encoding: "utf8" });
   if (injectedFailure.status !== 0) throw new Error(injectedFailure.stderr || "could not install replacement fault injection");
   await recoveryPage.getByRole("button", { name: "Replace password" }).click();
   await recoveryPage.getByText("Recovery could not be completed. Check your connection and try again.").waitFor({ timeout: 30000 });
+  await assertRecoveryPrivate();
   const preservedContext = await browser.newContext({ ignoreHTTPSErrors: true });
   const preservedPage = await preservedContext.newPage();
   await preservedPage.goto(`${secureOrigin}/login`, { waitUntil: "domcontentloaded" });
@@ -899,6 +963,7 @@ try {
   await recoveryPage.getByLabel("Replace password").fill(recoveredPassword);
   await recoveryPage.getByRole("button", { name: "Replace password" }).click();
   await recoveryPage.getByText("Administrator password replaced. You can close this page.").waitFor({ timeout: 60000 });
+  await assertRecoveryPrivate();
   await recoveryPage.waitForTimeout(50);
   if (!recoveryOutcomeCodes.includes("auth.registration_started") || !recoveryOutcomeCodes.includes("auth.registration_completed")) throw new Error(`recovery did not use authentication outcome envelopes: ${recoveryOutcomeCodes}`);
   if (JSON.stringify(repositoryKeyState()) !== JSON.stringify(repositoryKeysBeforeCredentials)) throw new Error("CLI recovery altered repository key master/ciphertext or usability");
@@ -911,6 +976,14 @@ try {
   if (!recoveryFinishes.length || recoveryFinishes.some(request => request.body.grant || typeof request.body.transaction !== "string" || !request.body.transaction)) throw new Error("recovery finish was not bound to its one-use transaction handle");
   const reusedRecovery = await httpsPostStatus("127.0.0.1", Number(secureListen.split(":")[1]), "/opaque/register/start", secureOrigin, { grant: recoveryGrant, value: "AA" });
   if (reusedRecovery !== 410) throw new Error(`spent recovery grant returned ${reusedRecovery}, expected 410`);
+  const spentPage = await recoveryContext.newPage();
+  const assertSpentPrivate = watchCredentialSecrets(spentPage, recoveryGrant, recoveredPassword);
+  await spentPage.goto(recoveryLink);
+  await spentPage.getByLabel("Replace password").fill(recoveredPassword);
+  await spentPage.keyboard.press("Enter");
+  await spentPage.getByRole("status").filter({ hasText: /new one/ }).waitFor();
+  await assertSpentPrivate();
+  await spentPage.close();
   await recoveryPage.goto(`${secureOrigin}/login`, { waitUntil: "domcontentloaded" });
   await recoveryPage.getByLabel("Password").fill(testPassword);
   await recoveryPage.getByRole("button", { name: "Sign in" }).click();
@@ -919,7 +992,8 @@ try {
   await recoveryPage.getByRole("button", { name: "Sign in" }).click();
   await recoveryPage.getByText(/signed in/).waitFor({ timeout: 30000 });
   await recoveryContext.close();
-  if (serverOutput.includes(recoveryGrant)) throw new Error("recovery grant appeared in routine application logs");
+  if ([recoveryGrant, expiredGrant, recoveredPassword, "short-test"].some(token => serverOutput.includes(token)))
+    throw new Error("Recovery secrets appeared in routine application logs");
   if (authBodies.some(body => body.includes(testPassword) || body.includes("clientLoginState") || body.includes("sessionKey"))) throw new Error("browser login traffic contained password or OPAQUE secret state");
   await authContext.close();
   await context.close();

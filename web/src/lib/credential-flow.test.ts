@@ -219,7 +219,7 @@ describe('recovery purpose through the shared credential flow', () => {
 			grant: 'recovery-grant',
 			value: 'request'
 		});
-		expect(flow.state.statusMessage).toContain('recovery link has expired or was already used');
+		expect(flow.state.statusMessage).toMatch(/recovery link.*invalid.*expired.*already used/i);
 		expect(flow.state.pending).toBe(false);
 		expect(field.value).toBe('');
 		expect(flow.state.complete).toBe(false);
