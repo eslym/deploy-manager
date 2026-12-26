@@ -472,21 +472,57 @@ try {
       await authPage.keyboard.press("Tab");
       if (!await authPage.getByRole("link", { name: "Open administrator setup" }).evaluate(node => node.matches(":focus-visible")))
         throw new Error("Setup link missing from keyboard navigation");
+      await authPage.keyboard.press("Shift+Tab");
+      await authPage.keyboard.press("Enter");
+      const password = authPage.getByLabel("Password");
+      await password.waitFor();
+      await assertFitsViewport(authPage, "Sign in");
+      if (await password.evaluate(node => getComputedStyle(node).colorScheme) !== theme ||
+          await password.getAttribute("autocomplete") !== "current-password")
+        throw new Error(`Sign-in theme or autocomplete lost at ${width}px`);
+      for (const control of [password, authPage.getByRole("button", { name: "Sign in" })]) {
+        await authPage.keyboard.press("Tab");
+        if (!await control.evaluate(node => node.matches(":focus-visible") && parseFloat(getComputedStyle(node).outlineWidth) >= 2))
+          throw new Error("Sign-in control lacks visible keyboard focus");
+      }
     }
   }
   await shellPage.close();
-  await authPage.keyboard.press("Shift+Tab");
-  await authPage.keyboard.press("Enter");
-  await authPage.getByLabel("Password").waitFor();
   if (authCryptoAssets.length || await authPage.evaluate(() => getComputedStyle(document.documentElement).colorScheme !== "dark"))
     throw new Error("Public navigation loaded crypto or lost the saved theme");
-  await authPage.setViewportSize({ width: 1280, height: 800 });
-
   await authPage.getByLabel("Password").fill("Wrong password 2026!");
-  await authPage.getByRole("button", { name: "Sign in" }).click();
+  await authPage.keyboard.press("Enter");
   await authPage.getByText("Sign-in failed. Check your password and try again.").waitFor({ timeout: 30000 });
+  await assertFitsViewport(authPage, "Rejected sign-in");
+  if (!await authPage.getByLabel("Password").evaluate(node => !node.value && node.matches(":focus")))
+    throw new Error("Rejected sign-in did not return focus to an empty password field");
+  await authPage.setViewportSize({ width: 1280, height: 800 });
   if (authCryptoAssets.length !== 1) throw new Error(`login did not load exactly one lazy OPAQUE asset: ${authCryptoAssets.length}`);
   if ((await authContext.cookies()).length) throw new Error("incorrect password created a session cookie");
+
+  const unavailable = await authContext.newPage();
+  await unavailable.setViewportSize({ width: 320, height: 640 });
+  await unavailable.goto(`${secureOrigin}/login`);
+  const retryPassword = unavailable.getByLabel("Password");
+  await retryPassword.fill("Unavailable sign-in resource");
+  let loginRequests = 0;
+  unavailable.on("request", request => {
+    if (request.method() === "POST") loginRequests++;
+  });
+  await unavailable.route(authCryptoAssets[0], async route => {
+    if (!await retryPassword.isDisabled() || !await unavailable.getByRole("button").isDisabled())
+      throw new Error("Sign-in controls still enabled during initialization");
+    await route.abort();
+  }, { times: 1 });
+  await retryPassword.press("Enter");
+  await unavailable.getByRole("status").filter({ hasText: /reload/i }).waitFor();
+  await assertFitsViewport(unavailable, "Unavailable sign-in");
+  if (loginRequests || await retryPassword.inputValue()) throw new Error("Unavailable sign-in did not fail closed");
+  await unavailable.reload();
+  await retryPassword.fill("Incorrect password after reload");
+  await retryPassword.press("Enter");
+  await unavailable.getByText("Sign-in failed. Check your password and try again.").waitFor();
+  await unavailable.close();
 
   let expiredHandshakeStatus;
   const expiredHandshake = new Promise(resolve => { expiredHandshakeStatus = resolve; });

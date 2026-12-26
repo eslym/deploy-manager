@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { tick } from 'svelte';
+	import AuthCard from '../../lib/components/AuthCard.svelte';
 	import { BrowserSDKError, sdk } from '../../lib/sdk/index.js';
 
-	let status = $state('Enter your password to sign in.');
+	let failure = $state('');
 	let busy = $state(false);
 
 	class LoginError extends Error {}
@@ -16,7 +18,7 @@
 		let password = passwordField.value;
 		passwordField.value = '';
 		busy = true;
-		status = 'Signing in…';
+		failure = '';
 
 		try {
 			// Load OPAQUE only when the user submits the login form.
@@ -55,12 +57,12 @@
 			await goto('/dashboard', { replaceState: true });
 		} catch (error) {
 			if (error instanceof BrowserSDKError) {
-				status =
+				failure =
 					error.outcome.kind === 'server' && error.outcome.code === 'auth.login_failed'
 						? 'Sign-in failed. Check your password and try again.'
 						: 'Sign-in could not be completed. Check your connection and try again.';
 			} else {
-				status =
+				failure =
 					error instanceof LoginError
 						? error.message
 						: 'Secure sign-in could not be initialized or completed. Check that JavaScript and WebAssembly are enabled, then reload and try again.';
@@ -70,6 +72,10 @@
 			passwordField.value = '';
 			busy = false;
 		}
+		if (failure) {
+			await tick();
+			passwordField.focus();
+		}
 	}
 </script>
 
@@ -78,17 +84,15 @@
 	<meta name="referrer" content="no-referrer" />
 </svelte:head>
 
-<main
-	class="mx-auto my-[clamp(2rem,12vh,7rem)] w-[min(100%-2rem,28rem)] rounded-2xl border border-[#e1e6df] bg-white p-[clamp(1.5rem,6vw,2.5rem)] shadow-[0_1.5rem_4rem_rgb(25_44_28_/_8%)]"
->
-	<p class="mb-3 text-xs font-bold tracking-[0.12em] text-[#526957] uppercase">Deploy Manager</p>
-	<h1 class="m-0 text-[clamp(1.8rem,7vw,2.35rem)] tracking-[-0.04em]">Sign in</h1>
-	<p class="leading-[1.55] text-[#58645b]">Sign in to manage deployments.</p>
-	<p class="my-6 min-h-6 leading-6" role="status" aria-live="polite">{status}</p>
-	<form class="grid gap-[0.7rem]" onsubmit={submit}>
+<AuthCard title="Sign in">
+	<p id="login-status" class={failure ? 'feedback error' : 'text-(--muted)'} role="status">
+		{busy ? 'Signing in…' : failure || 'Enter your password to sign in.'}
+	</p>
+	<form class="grid gap-2" onsubmit={submit}>
 		<label class="font-semibold" for="password">Password</label>
 		<input
-			class="w-full rounded-lg border border-[#aeb9ae] px-3.5 py-3 font-[inherit] focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#82b392]"
+			class="min-h-11 min-w-0 rounded-(--control-radius) border border-(--muted) px-3"
+			aria-describedby="login-status"
 			id="password"
 			name="password"
 			type="password"
@@ -96,10 +100,8 @@
 			required
 			disabled={busy}
 		/>
-		<button
-			class="mt-2 min-h-12 cursor-pointer rounded-lg border-0 bg-[#214c30] font-[inherit] font-semibold text-white focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#82b392] disabled:cursor-wait disabled:opacity-70"
-			type="submit"
-			disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button
-		>
+		<button class="primary-action mt-3" type="submit" disabled={busy}>
+			{busy ? 'Signing in…' : 'Sign in'}
+		</button>
 	</form>
-</main>
+</AuthCard>
