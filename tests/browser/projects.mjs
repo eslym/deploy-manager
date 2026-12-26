@@ -472,13 +472,13 @@ async function assertPostApprovalCreateFailure(page, origin, hostChanges = false
   });
   try {
     await page.goto(`${origin}/dashboard/projects`, { waitUntil: "domcontentloaded" });
-    await page.getByRole("button", { name: "Add project", exact: true }).first().press("Enter");
-    await page.getByLabel("Project name").fill("Approved host project");
-    await page.getByLabel("Repository URL").fill(url);
-    await page.getByLabel("SSH key").selectOption("fixture-key");
     if (hostChanges) await withMobileDark(page, verifyHost);
     else await verifyHost();
     async function verifyHost() {
+      await page.getByRole("button", { name: "Add project", exact: true }).first().press("Enter");
+      await page.getByLabel("Project name").fill("Approved host project");
+      await page.getByLabel("Repository URL").fill(url);
+      await page.getByLabel("SSH key").selectOption("fixture-key");
       await page.getByRole("button", { name: "Add repository" }).press("Enter");
       const verification = page.getByRole("dialog", { name: "Verify this SSH host" });
       for (const value of [host, "2222", fingerprint]) await verification.getByText(value, { exact: true }).waitFor();
