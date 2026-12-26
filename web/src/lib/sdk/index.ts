@@ -4,9 +4,12 @@ import {
 	type RepositoryOutcomeCode
 } from './repository';
 import { createProjectOperations } from './projects';
-import { createDeploymentSDK } from './deployments';
+import { createActivitySDK, createDeploymentSDK } from './deployments';
 
 export type OutcomeCode =
+	| 'activity.listed'
+	| 'activity.loaded'
+	| 'job.not_found'
 	| RepositoryOutcomeCode
 	| 'auth.registration_started'
 	| 'auth.registration_completed'
@@ -120,7 +123,10 @@ const knownCodes = new Set<string>([
 	'deployment.resumed',
 	'deployment.moved',
 	'deployment.deleted',
-	'job.listed'
+	'job.listed',
+	'activity.listed',
+	'activity.loaded',
+	'job.not_found'
 ]);
 
 export interface Outcome<T> {
@@ -886,6 +892,7 @@ export function createBrowserSDK(adapters: SDKAdapters = {}) {
 		events: { subscribe: subscribeToInvalidations },
 		resources: { subscribe: subscribeResource, refresh: refreshResources },
 		deployments: createDeploymentSDK(request),
+		activity: createActivitySDK(request),
 		auth: {
 			registerStart: (input: { grant: string; value: string }, signal?: AbortSignal) =>
 				request(

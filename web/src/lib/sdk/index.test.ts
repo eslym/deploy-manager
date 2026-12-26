@@ -33,6 +33,43 @@ class FakeEventSocket {
 	}
 }
 
+describe('activity', () => {
+	it('encodes combined filters and cursors and only accepts logs from the detail endpoint', async () => {
+		const job = {
+			id: 'attempt',
+			projectId: 'a',
+			projectName: 'Site',
+			deploymentId: 'b',
+			deploymentName: 'Preview',
+			status: 'failed',
+			commit: '',
+			force: false,
+			createdAt: '2026-01-01T00:00:00Z',
+			updatedAt: '2026-01-01T00:00:01Z'
+		};
+		const list = { code: 'activity.listed', message: 'Listed.' };
+		const send = vi
+			.fn()
+			.mockResolvedValueOnce(response({ ...list, data: { jobs: [job], nextCursor: 'a:b&c' } }))
+			.mockResolvedValueOnce(response({ ...list, data: { jobs: [{ ...job, log: 'unexpected' }] } }))
+			.mockResolvedValueOnce(
+				response({ code: 'activity.loaded', message: 'Loaded.', data: { log: 'failed' } })
+			);
+		const api = createBrowserSDK({ fetch: send });
+		const filters = { project: 'a', result: 'failed' };
+		const { data } = await api.activity.list(filters);
+		expect(data.jobs).toEqual([job]);
+		await expect(api.activity.list({ ...filters, cursor: data.nextCursor })).rejects.toThrow(
+			BrowserSDKError
+		);
+		expect(send.mock.calls[1][0]).toBe(
+			'/api/activity?limit=25&project=a&result=failed&cursor=a%3Ab%26c'
+		);
+		expect((await api.activity.log(job.id)).data.log).toBe('failed');
+		expect(send.mock.calls[2][0]).toBe('/api/activity/attempt');
+	});
+});
+
 describe('browser SDK authentication transport', () => {
 	it('uses named lifecycle operations and does not retry destructive mutations', async () => {
 		const send = vi
