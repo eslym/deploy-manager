@@ -1122,7 +1122,7 @@ try {
   const mainCommit = await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/refs`)).json()).data.find(ref => ref.kind === "branch" && ref.name === "main").commit, id);
   const featureCommit = await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/refs`)).json()).data.find(ref => ref.kind === "branch" && ref.name === "feature/search").commit, id);
   milestone("open rollback history");
-  await page.getByRole("button", { name: "Rollback", exact: true }).click();
+  await page.getByRole("button", { name: "Rollback", exact: true }).press("Enter");
   const history = page.getByRole("region", { name: "Rollback history for Production site" });
   await history.getByText("Page 1", { exact: true }).waitFor();
   let releaseStaleHistory;
@@ -1261,7 +1261,7 @@ try {
   milestone("confirm permanent rollback behavior");
   await history.getByLabel("Search commits").fill("");
   const fullHistory = page.waitForResponse(response => response.url().includes(`/api/deployments/${deploymentID}/history?`));
-  await history.getByRole("button", { name: "Search", exact: true }).click();
+  await history.getByRole("button", { name: "Search", exact: true }).press("Enter");
   if ((await fullHistory).status() !== 200) throw new Error("could not reload rollback history");
   await history.getByRole("button", { name: `Roll back to ${mainCommit.slice(0, 12)}`, exact: true }).click();
   await history.getByRole("radio", { name: /Permanent rollback/ }).check();
