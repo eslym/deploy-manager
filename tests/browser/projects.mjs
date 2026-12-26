@@ -812,10 +812,12 @@ try {
   } else if (process.env.REPOSITORY_OUTCOMES_ONLY === "true") {
     milestone("exercise repository-key and SSH-host SDK operations against the combined binary");
     await page.goto(`https://${appListen}/dashboard/keys`, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Generate key" }).click();
     await page.getByLabel("Key name").fill("Repository outcomes browser key");
     await page.getByRole("button", { name: "Create Ed25519 key" }).click();
     await page.getByText("Repository outcomes browser key", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Remove key" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Remove key" }).click();
     await page.getByText("No repository keys yet.", { exact: true }).waitFor();
     await page.goto(`https://${appListen}/dashboard/ssh-hosts`, { waitUntil: "domcontentloaded" });
     await page.getByRole("heading", { name: "SSH host keys" }).waitFor();
@@ -1518,6 +1520,7 @@ try {
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "Repository keys" }).waitFor();
   if (await page.getByRole("heading", { name: "Add a repository" }).count()) throw new Error("key management remains on the project list");
+  await page.getByRole("button", { name: "Generate key" }).click();
   await page.getByLabel("Key name").fill("SSH browser key");
   await page.getByRole("button", { name: "Create Ed25519 key" }).click();
   await page.getByText("SSH browser key", { exact: true }).waitFor();
@@ -1526,16 +1529,21 @@ try {
   if (!(await generatedKey.locator("code").innerText()).startsWith("ssh-ed25519 ") || !(await generatedKey.getByText(/SHA256:/).count())) throw new Error("public key or fingerprint is missing from the key page");
   const sshKeyId = await page.evaluate(async () => (await (await fetch("/api/repository-keys")).json()).data.find(key => key.name === "SSH browser key").id);
   const importedPrivateKey = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+  await page.getByRole("button", { name: "Import key" }).click();
   await page.getByLabel("Name for imported key").fill("Imported browser key");
   await page.getByLabel("Private key").fill(importedPrivateKey);
   await page.getByRole("button", { name: "Import private key" }).click();
   await page.getByText("Imported browser key", { exact: true }).waitFor();
-  if (await page.getByLabel("Private key").inputValue()) throw new Error("private key input was not cleared after import");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByText("Imported browser key", { exact: true }).waitFor();
   if ((await page.locator("body").innerText()).includes(importedPrivateKey) || (await page.content()).includes(importedPrivateKey)) throw new Error("private key material was displayed after import");
   const importedKey = page.locator("li").filter({ hasText: "Imported browser key" });
   await importedKey.getByRole("button", { name: "Remove key" }).click();
+  await page.getByRole("dialog").getByText("Imported browser key").waitFor();
+  await page.keyboard.press("Escape");
+  await importedKey.getByRole("button", { name: "Remove key" }).press("Enter");
+  await page.getByRole("dialog").getByRole("button", { name: "Remove key" }).click();
   await page.getByText("Imported browser key", { exact: true }).waitFor({ state: "detached" });
   trace("SSH key create/import/remove complete");
   await page.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: "Projects", exact: true }).click();
@@ -1591,7 +1599,7 @@ try {
   });
   await page.getByRole("link", { name: "Repository keys", exact: true }).click();
   await page.waitForURL("**/dashboard/keys");
-  await page.getByText("Repository keys could not be loaded.", { exact: true }).waitFor();
+  await page.getByRole("alert").filter({ hasText: "Could not load repository keys." }).waitFor();
   if (await page.getByText("No repository keys yet.", { exact: true }).count()) {
     throw new Error("a failed repository-key listing was shown as a successful empty state");
   }
@@ -1599,11 +1607,21 @@ try {
     throw new Error("the repository-key listing exposed the raw HTTP failure body");
   }
   await page.unroute("**/api/repository-keys");
-  await page.reload({ waitUntil: "domcontentloaded" });
+  // Return a snapshot from just before assignment; deletion must still be rejected by Go.
+  await page.route("**/api/repository-keys", async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.data.find(key => key.id === sshKeyId).projectCount = 0;
+    await route.fulfill({ response, json });
+  }, { times: 1 });
+  await page.getByRole("button", { name: "Retry" }).click();
   const assignedKey = page.locator("li").filter({ hasText: "SSH browser key" });
-  await assignedKey.getByText("1 project", { exact: true }).waitFor();
   await assignedKey.getByRole("button", { name: "Remove key" }).click();
-  await page.getByText("This key is assigned to a project.").waitFor();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove key" }).click();
+  await page.getByRole("alert").filter({ hasText: "This key is assigned to a project." }).waitFor();
+  await assignedKey.getByText("1 project", { exact: true }).waitFor();
+  if (!await assignedKey.getByRole("button", { name: "Remove key" }).isDisabled()) throw new Error("assigned key removal enabled");
+  await page.getByRole("button", { name: "Generate key" }).click();
   await page.getByLabel("Key name").fill("Replacement SSH key");
   await page.getByRole("button", { name: "Create Ed25519 key" }).click();
   await page.getByText("Replacement SSH key", { exact: true }).waitFor();

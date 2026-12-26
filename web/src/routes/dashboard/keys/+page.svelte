@@ -1,185 +1,338 @@
 <script lang="ts">
+	import { Copy, KeyRound, Plus, Upload } from '@lucide/svelte';
+	import { modalAttachment } from '#lib/modal.js';
 	import { sdk, serverErrorCode } from '#lib/sdk/index.js';
 	import type { RepositoryKey } from '#lib/sdk/repository.js';
-	import { onMount } from 'svelte';
-	let repositoryKeys = $state<RepositoryKey[]>([]);
-	let keyName = $state('');
-	let privateKeyInput = $state('');
-	let keyError = $state('');
-	let keyLoadError = $state('');
-	let keyBusy = $state(false);
-	let keysLoaded = $state(false);
-	async function loadRepositoryKeys() {
+	import { onMount, tick } from 'svelte';
+
+	let keys = $state.raw<RepositoryKey[]>();
+	let loadError = $state(false);
+	let busy = $state(false);
+	let error = $state('');
+	let action = $state.raw<'generate' | 'import' | RepositoryKey>();
+	let feedback = $state<{ id: string; message: string }>();
+	const modal = modalAttachment(close, () => busy);
+
+	function close() {
+		action = undefined;
+		error = '';
+	}
+
+	async function refresh() {
+		if (loadError) keys = undefined;
+		loadError = false;
 		try {
-			repositoryKeys = (await sdk.repositoryKeys.list()).data;
-			keysLoaded = true;
-			keyLoadError = '';
-		} catch (cause) {
-			keyLoadError = cause instanceof Error ? cause.message : 'Could not load repository keys.';
+			keys = (await sdk.repositoryKeys.list()).data;
+		} catch {
+			loadError = true;
 		}
 	}
-	async function deleteKey(key: RepositoryKey) {
-		keyError = '';
-		try {
-			await sdk.repositoryKeys.delete(key.id);
-			await loadRepositoryKeys();
-		} catch (cause) {
-			keyError =
-				serverErrorCode(cause) === 'repository_key.in_use'
-					? 'This key is assigned to a project. Assign another key before removing it.'
-					: cause instanceof Error
-						? cause.message
-						: 'Could not remove the key.';
-		}
-	}
-	async function saveRepositoryKey(generate: boolean) {
-		if (keyBusy) return;
-		keyBusy = true;
-		keyError = '';
-		const name = keyName;
-		const privateKey = generate ? '' : privateKeyInput;
-		// Remove the secret from reactive state before starting the network request.
-		privateKeyInput = '';
-		try {
-			await sdk.repositoryKeys.create(generate ? { name, generate: true } : { name, privateKey });
-			keyName = '';
-			await loadRepositoryKeys();
-		} catch (cause) {
-			keyError = cause instanceof Error ? cause.message : 'Could not save the repository key.';
-		} finally {
-			// The textarea is cleared before submission; this request-local string remains until the request settles and cannot be securely zeroed.
-			keyBusy = false;
-		}
-	}
-	onMount(() => {
-		return sdk.resources.subscribe({
+
+	onMount(() =>
+		sdk.resources.subscribe({
 			identity: { kind: 'repository_keys' },
 			read: () => sdk.repositoryKeys.list().then((result) => result.data),
-			onValue: (keys, cause) => {
-				if (cause) {
-					keyLoadError = cause instanceof Error ? cause.message : 'Could not load repository keys.';
-					return;
-				}
-				repositoryKeys = keys ?? [];
-				keysLoaded = true;
-				keyLoadError = '';
+			onValue: (value, cause) => {
+				loadError = !!cause;
+				if (!cause) keys = value ?? [];
 			}
-		});
-	});
+		})
+	);
+
+	async function save(form: HTMLFormElement) {
+		if (busy) return;
+		const name = (form.elements.namedItem('keyName') as HTMLInputElement).value.trim();
+		const input = form.elements.namedItem('privateKey') as HTMLTextAreaElement | null;
+		const privateKey = input?.value;
+		if (input) input.value = '';
+		if (!name || new TextEncoder().encode(name).length > 100) {
+			error = 'Enter a key name between 1 and 100 bytes.';
+			return;
+		}
+		busy = true;
+		error = '';
+		try {
+			await sdk.repositoryKeys.create(
+				privateKey === undefined ? { name, generate: true } : { name, privateKey }
+			);
+			await refresh();
+			busy = false;
+			await tick();
+			close();
+		} catch (cause) {
+			error =
+				serverErrorCode(cause) === 'request.too_large'
+					? 'The private key is too large.'
+					: input
+						? 'Could not import the key. Check the format and paste an unencrypted private key.'
+						: 'Could not generate the key. Try again.';
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function remove(key: RepositoryKey) {
+		if (busy) return;
+		busy = true;
+		close();
+		try {
+			await sdk.repositoryKeys.delete(key.id);
+		} catch (cause) {
+			error =
+				serverErrorCode(cause) === 'repository_key.in_use'
+					? 'This key is assigned to a project. Assign another key before removing it.'
+					: 'Could not remove the key. Try again.';
+		} finally {
+			await refresh();
+			busy = false;
+			await tick();
+			document.getElementById('keys-title')?.focus();
+		}
+	}
+
+	async function copy(key: RepositoryKey, element: HTMLElement) {
+		feedback = undefined;
+		try {
+			await navigator.clipboard.writeText(key.publicKey);
+			feedback = { id: key.id, message: 'Public key copied.' };
+		} catch {
+			window.getSelection()?.selectAllChildren(element);
+			feedback = {
+				id: key.id,
+				message: 'Could not copy automatically. Copy the selected public key manually.'
+			};
+		}
+	}
 </script>
 
 <svelte:head><title>Repository keys · Deploy Manager</title></svelte:head>
-<main class="mx-auto w-[min(100%-2rem,64rem)] py-10">
-	<h1 class="m-0 text-3xl font-semibold tracking-[-0.03em] text-[#243528]">Repository keys</h1>
-	<p class="mt-2 text-sm text-[#58645b]">
-		Assign a saved key when connecting an SSH repository in <a
-			class="font-semibold text-[#214c30] underline"
-			href="/dashboard/projects">Projects</a
-		>.
+<main>
+	<div class="row">
+		<h1 id="keys-title" tabindex="-1">Repository keys</h1>
+		<div class="row">
+			<button
+				disabled={busy}
+				onclick={() => {
+					error = '';
+					action = 'import';
+				}}><Upload size={16} />Import key</button
+			>
+			<button
+				class="primary"
+				disabled={busy}
+				onclick={() => {
+					error = '';
+					action = 'generate';
+				}}><Plus size={16} />Generate key</button
+			>
+		</div>
+	</div>
+	<p>
+		Assign a key when connecting an SSH repository in <a href="/dashboard/projects">Projects</a>.
 	</p>
-	<section class="mt-8 rounded-xl border border-[#e1e6df] bg-white p-5">
-		<h2 class="m-0 text-xl font-semibold text-[#243528]">Manage keys</h2>
-		<p class="mt-2 text-sm text-[#58645b]">
-			Keys let Deploy Manager connect to private repositories. Private keys are encrypted and never
-			shown here.
-		</p>
-		{#if keyError}<p
-				role="alert"
-				class="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-			>
-				{keyError}
-			</p>{/if}
-		<form
-			class="mt-4 grid gap-4"
-			onsubmit={(event) => {
-				event.preventDefault();
-				void saveRepositoryKey(true);
-			}}
-		>
-			<label class="grid gap-1 text-sm font-medium text-[#354238]"
-				>Key name<input
-					class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
-					bind:value={keyName}
-					required
-					maxlength="100"
-				/></label
-			>
-			<button
-				class="min-h-11 w-fit rounded-lg bg-[#214c30] px-5 font-semibold text-white disabled:opacity-60"
-				disabled={keyBusy}>Create Ed25519 key</button
-			>
-		</form>
-		<form
-			class="mt-6 grid gap-4 border-t border-[#e1e6df] pt-5"
-			onsubmit={(event) => {
-				event.preventDefault();
-				void saveRepositoryKey(false);
-			}}
-		>
-			<label class="grid gap-1 text-sm font-medium text-[#354238]"
-				>Name for imported key<input
-					class="min-h-11 rounded-lg border border-[#aeb9ae] px-3"
-					bind:value={keyName}
-					required
-					maxlength="100"
-				/></label
-			>
-			<label class="grid gap-1 text-sm font-medium text-[#354238]"
-				>Private key<textarea
-					class="min-h-32 rounded-lg border border-[#aeb9ae] p-3 font-mono text-sm"
-					bind:value={privateKeyInput}
-					required
-					autocomplete="off"
-					spellcheck="false"
-					aria-describedby="private-key-note"></textarea></label
-			>
-			<p id="private-key-note" class="-mt-3 text-sm text-[#58645b]">
-				Paste an unencrypted OpenSSH or PEM key: Ed25519, RSA (3072 bits or stronger), or ECDSA
-				(P-256, P-384, P-521). The text is cleared as soon as you submit.
-			</p>
-			<button
-				class="min-h-11 w-fit rounded-lg border border-[#aeb9ae] px-5 font-semibold text-[#214c30] disabled:opacity-60"
-				disabled={keyBusy}>Import private key</button
-			>
-		</form>
-		<h3 class="mt-8 text-lg font-semibold text-[#243528]">Saved keys</h3>
-		{#if !keysLoaded && keyLoadError}<p class="text-[#58645b]">
-				Repository keys could not be loaded.
-			</p>{:else if !keysLoaded}<p class="text-[#58645b]" role="status">
-				Loading repository keys…
-			</p>{:else if repositoryKeys.length === 0}<p class="text-[#58645b]">
-				No repository keys yet.
-			</p>{:else}<ul class="grid gap-3 p-0">
-				{#each repositoryKeys as key (key.id)}<li
-						class="list-none rounded-lg border border-[#e1e6df] p-4"
-					>
-						<p class="m-0 font-semibold text-[#243528]">{key.name}</p>
-						<p class="mt-1 text-sm text-[#58645b]">
-							{key.algorithm} · {key.bits} bits · {key.fingerprint}
-						</p>
-						<p class="mt-1 text-sm text-[#58645b]">
-							<a
-								class="font-semibold text-[#214c30] underline underline-offset-2"
-								href={`/dashboard/projects?keyId=${encodeURIComponent(key.id)}`}
-							>
-								{key.projectCount}
-								{key.projectCount === 1 ? 'project' : 'projects'}
-							</a>
-						</p>
-						<a
-							class="mt-2 inline-block text-sm font-semibold text-[#214c30] underline"
-							href={`/dashboard/projects?keyId=${encodeURIComponent(key.id)}`}
-							>View projects using this key</a
+	{#if !action && error}<p role="alert">{error}</p>{/if}
+	{#if loadError}
+		<div class="row" role="alert">
+			Could not load repository keys. <button onclick={refresh}>Retry</button>
+		</div>
+	{:else if !keys}
+		<p role="status">Loading repository keys…</p>
+	{:else if !keys.length}
+		<p class="panel">No repository keys yet.</p>
+	{:else}
+		<ul class="panel">
+			{#each keys as key (key.id)}
+				<li>
+					<div class="row">
+						<h2><KeyRound size={20} />{key.name}</h2>
+						<a href={`/dashboard/projects?keyId=${encodeURIComponent(key.id)}`}
+							>{key.projectCount} {key.projectCount === 1 ? 'project' : 'projects'}</a
 						>
-						<code class="mt-2 block text-xs break-all text-[#58645b]">{key.publicKey}</code>
-						<p class="mt-2 text-xs text-[#58645b]">
-							Added {new Date(key.createdAt).toLocaleString()}
-						</p>
+					</div>
+					<p>{key.algorithm} · {key.bits} bits · <span class="mono">{key.fingerprint}</span></p>
+					<p>Added {new Date(key.createdAt).toLocaleString()}</p>
+					<code id="public-{key.id}">{key.publicKey}</code>
+					<div class="row">
+						<button onclick={() => copy(key, document.getElementById(`public-${key.id}`)!)}
+							><Copy size={16} />Copy public key</button
+						>
 						<button
-							class="mt-3 rounded-lg border border-[#aeb9ae] px-3 py-2 text-sm"
-							onclick={() => deleteKey(key)}>Remove key</button
+							class="danger"
+							disabled={busy || key.projectCount > 0}
+							onclick={() => {
+								error = '';
+								action = key;
+							}}>Remove key</button
 						>
-					</li>{/each}
-			</ul>{/if}
-	</section>
+					</div>
+					<div role="status">{feedback?.id === key.id ? feedback.message : ''}</div>
+				</li>
+			{/each}
+		</ul>
+	{/if}
 </main>
+
+{#if action}
+	<dialog class="panel" aria-labelledby="dialog-title" {@attach modal}>
+		{#if typeof action === 'object'}
+			{@const key = action}
+			<h2 id="dialog-title">Remove key?</h2>
+			<p>
+				Removing <strong>{key.name}</strong> permanently deletes its private key from Deploy Manager.
+			</p>
+			<p class="mono">{key.fingerprint}</p>
+			<div class="row">
+				<button onclick={close}>Cancel</button>
+				<button class="danger" onclick={() => remove(key)}>Remove key</button>
+			</div>
+		{:else}
+			{@const importing = action === 'import'}
+			<h2 id="dialog-title">{importing ? 'Import key' : 'Generate key'}</h2>
+			<form
+				onsubmit={(event) => {
+					event.preventDefault();
+					void save(event.currentTarget);
+				}}
+			>
+				<label
+					>{importing ? 'Name for imported key' : 'Key name'}<input
+						name="keyName"
+						required
+						maxlength="100"
+						disabled={busy}
+					/></label
+				>
+				{#if importing}
+					<label
+						>Private key<textarea
+							class="mono"
+							name="privateKey"
+							rows="6"
+							required
+							autocomplete="off"
+							spellcheck="false"
+							disabled={busy}
+							aria-describedby="private-key-note"></textarea></label
+					>
+					<p id="private-key-note">
+						Paste an unencrypted OpenSSH or PEM key: Ed25519, RSA (3072 bits or stronger), or ECDSA
+						(P-256, P-384, P-521). The text clears when you submit.
+					</p>
+				{:else}
+					<p>
+						Deploy Manager encrypts the private key. Only the public key will be available to copy.
+					</p>
+				{/if}
+				{#if error}<p role="alert">{error}</p>{/if}
+				<div class="row">
+					<button type="button" disabled={busy} onclick={close}>Cancel</button>
+					<button class="primary" disabled={busy}
+						>{importing ? 'Import private key' : 'Create Ed25519 key'}</button
+					>
+				</div>
+			</form>
+		{/if}
+	</dialog>
+{/if}
+
+<style>
+	main,
+	form,
+	li,
+	label {
+		display: grid;
+		gap: 12px;
+		min-width: 0;
+	}
+	.row,
+	h2,
+	button {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.row {
+		flex-wrap: wrap;
+		justify-content: space-between;
+	}
+	p,
+	li,
+	form {
+		font-size: 14px;
+	}
+	p {
+		color: var(--muted);
+	}
+	a,
+	[role='status'] {
+		color: var(--accent);
+	}
+	a {
+		font-weight: 600;
+		text-decoration: underline;
+		text-underline-offset: 3px;
+	}
+	button,
+	input,
+	textarea,
+	code {
+		border: 1px solid var(--line);
+		border-radius: var(--control-radius);
+		padding: 9px 12px;
+		min-width: 0;
+	}
+	button {
+		background: var(--paper);
+		font-weight: 600;
+	}
+	button:enabled:hover {
+		background: var(--faint);
+	}
+	button.primary {
+		background: var(--primary);
+		color: white;
+	}
+	button.primary:enabled:hover {
+		background: #0c513f;
+	}
+	button:disabled {
+		opacity: 0.5;
+	}
+	.danger,
+	[role='alert'] {
+		color: var(--err);
+	}
+	.panel {
+		margin-top: 12px;
+		background: var(--paper);
+		border: 1px solid var(--line);
+		border-radius: var(--card-radius);
+		box-shadow: var(--shadow);
+	}
+	li,
+	dialog,
+	p.panel {
+		padding: clamp(16px, 3vw, 24px);
+	}
+	li + li {
+		border-top: 1px solid var(--line);
+	}
+	code {
+		background: var(--faint);
+		word-break: break-all;
+		user-select: all;
+	}
+	[role='status']:empty {
+		margin-top: -12px;
+	}
+	dialog.panel {
+		margin: auto;
+		width: min(480px, 92%);
+	}
+	dialog::backdrop {
+		background: #10151580;
+	}
+	dialog > :not(h2) {
+		margin-top: 16px;
+	}
+</style>
