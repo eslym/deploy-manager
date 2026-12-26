@@ -640,6 +640,8 @@ func (a *App) Handler() http.Handler {
 	m.HandleFunc("POST /api/deployments/{id}/move", a.moveDeployment)
 	m.HandleFunc("POST /api/deployments/{id}/target", a.updateDeploymentTarget)
 	m.HandleFunc("GET /api/deployments/{id}/jobs", a.deploymentJobs)
+	m.HandleFunc("GET /api/activity", a.activity)
+	m.HandleFunc("GET /api/activity/{id}", a.activityLog)
 	m.HandleFunc("GET /api/repository-keys", a.listRepositoryKeys)
 	m.HandleFunc("POST /api/repository-keys", a.addRepositoryKey)
 	m.HandleFunc("POST /api/repository-keys/{id}/delete", a.deleteRepositoryKey)

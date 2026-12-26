@@ -44,6 +44,14 @@ export interface DeploymentJob {
 	updatedAt: string;
 }
 
+export type ActivityJob = Omit<DeploymentJob, 'log'> & {
+	projectId: string;
+	projectName: string;
+	deploymentName: string;
+};
+
+type ActivityPage = { jobs: ActivityJob[]; nextCursor?: string };
+
 export interface DeploymentHistoryCommit {
 	id: string;
 	shortId: string;
@@ -87,16 +95,30 @@ const deployment = (value: unknown): value is Deployment =>
 	(value.targetName === undefined || text(value.targetName)) &&
 	(value.liveCommit === undefined || text(value.liveCommit)) &&
 	(value.error === undefined || text(value.error));
-const job = (value: unknown): value is DeploymentJob =>
+const jobSummary = (value: unknown): value is Omit<DeploymentJob, 'log'> =>
 	object(value) &&
 	text(value.id) &&
 	text(value.deploymentId) &&
 	text(value.commit) &&
 	bool(value.force) &&
 	text(value.status) &&
-	text(value.log) &&
 	text(value.createdAt) &&
 	text(value.updatedAt);
+const job = (value: unknown): value is DeploymentJob =>
+	jobSummary(value) && 'log' in value && text(value.log);
+const activityPage = (value: unknown): value is ActivityPage =>
+	object(value) &&
+	Array.isArray(value.jobs) &&
+	value.jobs.every(
+		(entry) =>
+			object(entry) &&
+			!('log' in entry) &&
+			text(entry.projectId) &&
+			text(entry.projectName) &&
+			text(entry.deploymentName) &&
+			jobSummary(entry)
+	) &&
+	(value.nextCursor === undefined || text(value.nextCursor));
 const historyCommit = (value: unknown): value is DeploymentHistoryCommit =>
 	object(value) &&
 	text(value.id) &&
@@ -110,6 +132,37 @@ const arrayOf =
 		Array.isArray(value) && value.every(validate);
 const queuedData = (value: unknown): value is { jobId: string; status: 'queued' } =>
 	object(value) && text(value.jobId) && value.status === 'queued';
+
+export function createActivitySDK(send: Send) {
+	return {
+		list(filters: { project: string; result: string; cursor?: string }, signal?: AbortSignal) {
+			const query = new URLSearchParams({ limit: '25' });
+			if (filters.project) query.set('project', filters.project);
+			if (filters.result) query.set('result', filters.result);
+			if (filters.cursor) query.set('cursor', filters.cursor);
+			return send(
+				`/api/activity?${query}`,
+				'GET',
+				undefined,
+				activityPage,
+				signal,
+				true,
+				'activity.listed'
+			);
+		},
+		log(id: string, signal?: AbortSignal) {
+			return send(
+				`/api/activity/${encodeURIComponent(id)}`,
+				'GET',
+				undefined,
+				(value): value is { log: string } => object(value) && text(value.log),
+				signal,
+				true,
+				'activity.loaded'
+			);
+		}
+	};
+}
 
 export function createDeploymentSDK(send: Send) {
 	const read = <T>(

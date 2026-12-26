@@ -85,6 +85,64 @@ async function openProject(page, id, name) {
   await page.waitForURL(`**/dashboard/projects/${id}`);
 }
 
+async function assertActivity(page, projectId, deploymentId, job) {
+  milestone("cross-project activity and on-demand job log");
+  const feed = "**/api/activity?*";
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route(feed, async route => {
+    await pending;
+    await route.fulfill({ status: 500, body: "PRIVATE_BACKEND_ERROR" });
+  });
+  const button = name => page.getByRole("button", { name, exact: true });
+  const list = page.getByRole("list", { name: "Activity" });
+  const site = list.getByRole("link", { name: "SSH published site" });
+  const other = list.getByRole("link", { name: "Production site" }).first();
+  await page.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: "Activity" }).press("Enter");
+  await page.getByText("Loading activity…").waitFor();
+  release();
+  await button("Retry").waitFor();
+  if ((await page.getByRole("main").innerText()).includes("PRIVATE_BACKEND_ERROR")) throw new Error("activity disclosed server error");
+  await page.unroute(feed);
+  await button("Retry").click();
+  await site.waitFor();
+  await other.waitFor();
+  const project = page.getByRole("combobox", { name: "Project", exact: true });
+  const result = page.getByRole("combobox", { name: "Result", exact: true });
+  await project.selectOption(projectId);
+  await other.waitFor({ state: "hidden" });
+  await result.selectOption("failed");
+  await page.getByText("No matching jobs.").waitFor();
+  await button("Reset filters").press("Enter");
+  await other.waitFor();
+  await project.selectOption(projectId);
+  await result.selectOption("succeeded");
+  await site.waitFor();
+  await other.waitFor({ state: "hidden" });
+  const logRequest = page.waitForResponse(response => response.url().endsWith(`/api/activity/${job.id}`));
+  await button("View log").press("Enter");
+  if (!(await logRequest).ok()) throw new Error("could not inspect selected job");
+  await list.locator("pre").waitFor();
+  if (!job.log || await list.locator("pre").textContent() !== job.log) throw new Error("selected job log mismatch");
+  for (const [width, theme] of [[1280, "dark"], [360, "light"]]) {
+    await button(`Switch to ${theme} theme`).click();
+    await page.setViewportSize({ width, height: 900 });
+    if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error(`activity overflow at ${width}px`);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await button("Hide log").press("Enter");
+  await result.selectOption("noop");
+  await page.getByText("No matching jobs.").waitFor();
+  const accepted = await page.evaluate(async id => (await fetch(`/api/deployments/${id}/deploy`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
+  })).status, deploymentId);
+  if (accepted !== 202) throw new Error(`activity deployment rejected (${accepted})`);
+  await site.waitFor();
+  if (await project.inputValue() !== projectId || await result.inputValue() !== "noop") throw new Error("live activity lost filters");
+  await site.press("Enter");
+  await page.waitForURL(`**/dashboard/projects/${projectId}/deployments/${deploymentId}`);
+}
+
 async function assertModalDialog(dialog) {
   // Inspect rendering and browser behavior, rather than trusting aria-modal alone.
   const state = await dialog.evaluate(node => {
@@ -1552,6 +1610,8 @@ try {
   await page.unroute(`**/api/projects/${sshProject.id}/refs`);
   await commitCard.getByText(`Target commit: ${sshCommit}`, { exact: true }).waitFor();
   await commitCard.getByText(`Live commit: ${sshCommit}`, { exact: true }).waitFor();
+  await commitCard.getByText(`Publication path: ${sshPublishedPath}`, { exact: true }).waitFor();
+  await assertActivity(page, sshProject.id, sshDeployment.body.id, JSON.parse(privateJobLog).data[0]);
   await commitCard.getByText(`Publication path: ${sshPublishedPath}`, { exact: true }).waitFor();
   milestone("move legacy publication into a readable folder");
   const movePath = `/api/deployments/${sshDeployment.body.id}/move`;
