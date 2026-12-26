@@ -105,11 +105,7 @@ export function createCredentialFlow(purpose: Purpose) {
 	};
 }
 
-export async function registerCredential(
-	password: string,
-	grant: string,
-	purpose: Purpose
-) {
+export async function registerCredential(password: string, grant: string, purpose: Purpose) {
 	try {
 		const opaque = await import('@serenity-kit/opaque');
 		await opaque.ready;
