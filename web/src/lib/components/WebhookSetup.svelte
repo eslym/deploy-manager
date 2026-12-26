@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import ReviewDialog from './ReviewDialog.svelte';
 	import sdk from '#lib/sdk/index.js';
 	import type { WebhookSettings } from '#lib/sdk/repository.js';
 
@@ -15,6 +16,7 @@
 	let loading = $state(true);
 	let failed = $state(false);
 	let busy = $state(false);
+	let reviewing = $state(false);
 	let actionError = $state('');
 	let secret = $state('');
 	let revealed = $state(false);
@@ -49,13 +51,8 @@
 	}
 
 	async function rotate() {
-		if (!settings || busy || loading || failed) return;
-		if (
-			!window.confirm(
-				`${settings.configured ? 'Rotate' : 'Create'} the ${providerName} webhook secret for “${projectName}”? This page may be out of date. Continuing immediately invalidates any existing secret, including one created in another tab. Update the webhook in ${providerName} to receive deliveries.`
-			)
-		)
-			return;
+		if (!reviewing || !settings || busy || loading || failed || disposed) return;
+		reviewing = false;
 		busy = true;
 		actionError = '';
 		dismiss();
@@ -159,11 +156,27 @@
 		{:else}
 			<button
 				class={{ primary: !settings.configured }}
-				onclick={rotate}
+				onclick={() => (reviewing = true)}
 				disabled={busy || loading || failed}
 			>
 				{busy ? 'Creating secret…' : settings.configured ? 'Rotate secret' : 'Set up webhook'}
 			</button>
+			{#if reviewing}
+				<ReviewDialog
+					title={`${settings.configured ? 'Rotate' : 'Create'} the ${providerName} webhook secret for “${projectName}”?`}
+					confirmLabel={settings.configured ? 'Rotate secret' : 'Create secret'}
+					disabled={busy || loading || failed}
+					oncancel={() => (reviewing = false)}
+					onconfirm={rotate}
+				>
+					<p class="rounded-(--control-radius) bg-(--gold) p-3 text-(--warn)">
+						This page may be out of date. Continuing immediately invalidates any existing secret,
+						including one created in another tab.
+					</p>
+					<p>Update the webhook in {providerName} with the new secret to receive deliveries.</p>
+					{#if failed}<p role="alert">Could not load settings. Cancel and retry.</p>{/if}
+				</ReviewDialog>
+			{/if}
 		{/if}
 	{/if}
 	{#if feedback}<p role="status">{feedback}</p>{/if}

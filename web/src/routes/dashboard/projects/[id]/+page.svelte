@@ -7,6 +7,7 @@
 	import { page } from '$app/state';
 	import Deployments from '#lib/components/Deployments.svelte';
 	import WebhookSetup from '#lib/components/WebhookSetup.svelte';
+	import ReviewDialog from '#lib/components/ReviewDialog.svelte';
 	import { modalAttachment } from '#lib/modal.js';
 	import { ChevronRight, GitFork, RefreshCw, Search } from '@lucide/svelte';
 	type Project = {
@@ -64,6 +65,12 @@
 	let lfsNotice = $state('');
 	let lfsSelectionVersion = 0;
 	let lfsLoadVersion = 0;
+	let lfsReview = $state.raw<{
+		projectId: string;
+		projectName: string;
+		selectionVersion: number;
+		payload: Parameters<typeof sdk.lfs.save>[1];
+	} | null>(null);
 	let projectDeleteConfirmation = $state('');
 	let cacheRecreateConfirmation = $state('');
 	let cacheRecreateTrigger: HTMLButtonElement | undefined = $state();
@@ -179,36 +186,44 @@
 		lfsNotice = '';
 	}
 
-	async function saveLfsSettings(event: SubmitEvent) {
+	function reviewLfsSettings(event: SubmitEvent) {
 		event.preventDefault();
-		if (lfsBusy || !project || (lfsAllowInternal && !lfsInternalConfirmation)) return;
-		const projectId = selected;
-		const selectionVersion = lfsSelectionVersion;
+		if (
+			lfsReview ||
+			lfsBusy ||
+			lfsLoading ||
+			!project ||
+			(lfsAllowInternal && !lfsInternalConfirmation)
+		)
+			return;
 		const objectOrigins = lfsOrigins
 			.split(/\r?\n/)
 			.map((origin) => origin.trim())
 			.filter(Boolean);
-		if (
-			!window.confirm(
-				`Save these LFS destinations for ${project.name}?\n\n` +
-					`LFS server URL: ${lfsEndpoint || 'None'}\n` +
-					`Object download origins:\n${objectOrigins.join('\n') || 'None'}\n` +
-					`Internal network addresses: ${lfsAllowInternal ? 'Allowed' : 'Blocked'}\n\n` +
-					'Only continue if you independently verified each destination.'
-			)
-		)
-			return;
-		lfsBusy = true;
-		lfsError = '';
-		lfsNotice = '';
-		try {
-			await sdk.lfs.save(projectId, {
+		lfsReview = {
+			projectId: selected,
+			projectName: project.name,
+			selectionVersion: lfsSelectionVersion,
+			payload: {
 				endpoint: lfsEndpoint,
 				objectOrigins,
 				allowInternal: lfsAllowInternal,
 				confirmation: lfsConfirmation,
 				...(lfsAllowInternal ? { internalConfirmation: lfsConfirmation } : {})
-			});
+			}
+		};
+	}
+
+	async function saveLfsSettings() {
+		if (!lfsReview || lfsBusy) return;
+		const { projectId, selectionVersion, payload } = lfsReview;
+		lfsReview = null;
+		if (project?.id !== projectId || selectionVersion !== lfsSelectionVersion) return;
+		lfsBusy = true;
+		lfsError = '';
+		lfsNotice = '';
+		try {
+			await sdk.lfs.save(projectId, payload);
 			if (selectionVersion === lfsSelectionVersion && selected === projectId) {
 				await loadLfsSettings(projectId);
 				if (selectionVersion === lfsSelectionVersion && selected === projectId)
@@ -401,6 +416,7 @@
 		lfsLoading = true;
 		lfsInternalConfirmation = false;
 		lfsSelectionVersion++;
+		lfsReview = null;
 		lfsLoadVersion++;
 		loading = true;
 		missing = false;
@@ -422,11 +438,10 @@
 	}
 	let subscribedProject: string | undefined;
 	afterNavigate(() => {
-		if (section !== 'Settings') {
-			projectDeleteConfirmation = '';
-			closeCacheRecreateConfirmation(false);
-			lfsInternalConfirmation = false;
-		}
+		projectDeleteConfirmation = '';
+		closeCacheRecreateConfirmation(false);
+		lfsInternalConfirmation = false;
+		lfsReview = null;
 		if (subscribedProject === selected) return;
 		subscribedProject = selected;
 		for (const dispose of resourceDisposers) dispose();
@@ -734,7 +749,7 @@
 					{:else}
 						{#if lfsError}<p role="alert">{lfsError}</p>{/if}
 						{#if lfsNotice}<p role="status">{lfsNotice}</p>{/if}
-						<form class="mt-4 grid gap-4 text-sm" onsubmit={saveLfsSettings}>
+						<form class="mt-4 grid gap-4 text-sm" onsubmit={reviewLfsSettings}>
 							<label class="grid gap-1 font-medium" for="lfs-endpoint"
 								>LFS server URL
 								<input
@@ -805,6 +820,33 @@
 								>Save LFS settings</button
 							>
 						</form>
+						{#if lfsReview && lfsReview.projectId === selected}
+							{@const payload = lfsReview.payload}
+							<ReviewDialog
+								title={`Save these LFS destinations for “${lfsReview.projectName}”?`}
+								confirmLabel="Save LFS settings"
+								disabled={lfsBusy}
+								oncancel={() => (lfsReview = null)}
+								onconfirm={saveLfsSettings}
+							>
+								<dl class="grid gap-1">
+									<dt class="font-medium">LFS server URL</dt>
+									<dd><code>{payload.endpoint || 'None'}</code></dd>
+									<dt class="mt-2 font-medium">Object download origins</dt>
+									<dd>
+										<code class="whitespace-pre-wrap"
+											>{payload.objectOrigins.join('\n') || 'None'}</code
+										>
+									</dd>
+									<dt class="mt-2 font-medium">Internal network addresses</dt>
+									<dd>{payload.allowInternal ? 'Allowed' : 'Blocked'}</dd>
+								</dl>
+								<div class="rounded-(--control-radius) bg-(--gold) p-3 text-(--warn)">
+									Only continue if you independently verified each destination.
+									{#if payload.allowInternal}This allows downloads from internal network addresses.{/if}
+								</div>
+							</ReviewDialog>
+						{/if}
 					{/if}
 				</section>
 			</div>
