@@ -96,6 +96,62 @@ async function openProject(page, id, name) {
   await page.waitForURL(`**/dashboard/projects/${id}`);
 }
 
+async function assertDashboardAlignment(context) {
+  milestone("dashboard alignment on direct loads and keyboard navigation");
+  const page = await context.newPage();
+  const main = page.getByRole("main");
+  const menu = page.getByRole("button", { name: "Menu", exact: true });
+  const brand = page.getByRole("link", { name: "Deploy Manager", exact: true });
+  for (const width of [1280, 360]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const theme of ["light", "dark"]) {
+      await page.goto(`https://${appListen}/dashboard/unknown/path`);
+      await brand.waitFor();
+      const toggle = page.getByRole("button", { name: `Switch to ${theme} theme` });
+      if (await toggle.isVisible()) await toggle.press("Enter");
+      let baseline;
+      async function check(name, leading) {
+        const heading = main.getByRole("heading", { level: 1, name, exact: true });
+        await heading.waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        await assertFitsViewport(page, name, heading);
+        const shell = await brand.boundingBox();
+        const content = await main.boundingBox();
+        const start = await (leading ?? heading).boundingBox();
+        const inset = start.y - shell.y - shell.height;
+        baseline ??= { inset, width: content.width };
+        if (Math.abs(content.x - shell.x) > 1 || Math.abs(start.x - shell.x) > 1 ||
+            Math.abs(content.width - baseline.width) > 1 || Math.abs(inset - baseline.inset) > 3 ||
+            await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme) !== theme) {
+          throw new Error(`${name} (${width}, ${theme}): ${JSON.stringify({ shell, content, start, baseline })}`);
+        }
+      }
+      async function visit(name, leading) {
+        await check(name, leading);
+        await page.reload();
+        await check(name, leading);
+      }
+      await check("Page not found");
+      await page.getByRole("button", { name: "Account", exact: true }).press("Tab");
+      const back = main.getByRole("link", { name: "Back to projects" });
+      if (!await back.evaluate(node => node === document.activeElement)) throw new Error("Cannot tab to projects");
+      await page.keyboard.press("Enter");
+      await visit("Projects");
+      await main.getByRole("link", { name: "Fixture site", exact: true }).press("Enter");
+      await visit("Fixture site", main.getByRole("navigation", { name: "Breadcrumb" }));
+      await main.getByRole("link", { name: "Production site", exact: true }).press("Enter");
+      await visit("Production site", main.getByRole("link", { name: "Fixture site", exact: true }));
+      for (const label of ["Activity", "Repository keys", "SSH hosts", "Storage"]) {
+        if (await menu.isVisible()) await menu.press("Enter");
+        await page.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: label }).press("Enter");
+        await visit(label === "SSH hosts" ? "SSH host keys" : label);
+      }
+    }
+  }
+  await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
+  await page.close();
+}
+
 async function assertActivity(page, projectId, deploymentId, job) {
   milestone("cross-project activity and on-demand job log");
   const feed = "**/api/activity?*";
@@ -518,13 +574,19 @@ try {
   await startApplication(cert, key, fixtureCert);
 
   milestone("sign in over HTTPS");
+  const fallback = "/dashboard/unknown/path";
+  const response = await page.goto(`https://${appListen}${fallback}`);
+  if (response.status() !== 200) throw new Error(`Dashboard shell returned ${response.status()}`);
+  await page.waitForURL(url => url.pathname === "/login" && url.searchParams.get("next") === fallback);
   await page.goto(`https://${appListen}/login`, { waitUntil: "domcontentloaded" });
   const unauthenticated = await page.evaluate(async () => (await fetch("/api/projects")).status);
   if (unauthenticated !== 401) throw new Error(`unauthenticated project API read returned ${unauthenticated}`);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.getByText(/You’re signed in/).waitFor({ timeout: 30000 });
-  await page.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: "Projects", exact: true }).click();
+  await page.goto(`https://${appListen}/dashboard/unknown/path`);
+  await page.getByRole("heading", { name: "Page not found" }).waitFor({ timeout: 5000 });
+  await page.getByRole("main").getByRole("link", { name: "Back to projects" }).press("Enter");
   await page.waitForURL("**/dashboard/projects");
   await page.getByText("No projects yet.", { exact: true }).waitFor();
   const dashboardNav = page.getByRole("navigation", { name: "Dashboard" });
@@ -1203,6 +1265,7 @@ try {
   const latestAttempt = page.getByRole("region", { name: "Latest attempt", exact: true });
   await liveRelease.getByText("Live", { exact: true }).waitFor();
   await liveRelease.getByText(completedOutcome.job.commit).waitFor();
+  await assertDashboardAlignment(page.context());
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "Production site", exact: true }).waitFor();
   await page.getByRole("link", { name: "Fixture site", exact: true }).click();

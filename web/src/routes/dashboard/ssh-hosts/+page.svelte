@@ -191,11 +191,6 @@
 {/if}
 
 <style>
-	main {
-		width: min(calc(100% - 2rem), var(--content-width));
-		margin: auto;
-		padding: 36px 0;
-	}
 	p,
 	code {
 		display: block;

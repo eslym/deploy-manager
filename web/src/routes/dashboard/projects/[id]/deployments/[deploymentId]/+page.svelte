@@ -933,9 +933,6 @@
 
 <style>
 	main {
-		width: min(calc(100% - 2rem), var(--content-width));
-		margin: auto;
-		padding: 2rem 0 4rem;
 		font-size: 14px;
 	}
 	.stack,

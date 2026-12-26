@@ -180,8 +180,6 @@
 
 <style>
 	.dashboard :global(> main) {
-		width: min(var(--content-width), 90%);
-		margin: auto;
 		padding: 42px 0 80px;
 	}
 	@media (min-width: 1450px) {
@@ -189,25 +187,16 @@
 			padding-top: 58px;
 		}
 	}
-	@media (max-width: 1070px) {
-		.dashboard :global(> main) {
-			width: 93%;
-		}
-	}
 	@media (max-width: 810px) {
 		.dashboard :global(> main) {
 			padding-top: 26px;
-		}
-	}
-	@media (max-width: 660px) {
-		.dashboard :global(> main) {
-			width: calc(100% - 32px);
 		}
 	}
 	header {
 		background: var(--paper);
 		border-bottom: 1px solid var(--line);
 	}
+	.dashboard :global(> main),
 	.top,
 	[role='status'] {
 		width: min(var(--content-width), 90%);
@@ -341,6 +330,7 @@
 		padding-bottom: 12px;
 	}
 	@media (max-width: 1070px) {
+		.dashboard :global(> main),
 		.top,
 		[role='status'] {
 			width: 93%;
@@ -392,6 +382,7 @@
 		}
 	}
 	@media (max-width: 660px) {
+		.dashboard :global(> main),
 		.top,
 		[role='status'] {
 			width: calc(100% - 32px);

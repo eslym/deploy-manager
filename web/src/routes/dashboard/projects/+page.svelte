@@ -335,7 +335,7 @@
 
 <svelte:head><title>Projects · Deploy Manager</title></svelte:head>
 <svelte:window onkeydown={shortcut} />
-<main class="mx-auto w-[min(100%-2rem,var(--content-width))] py-10">
+<main>
 	<div class="flex flex-wrap items-center gap-3">
 		<h1>Projects</h1>
 		{#if projectsLoaded && !projectsReadError}<span class="rounded-full bg-(--line) px-2.5 text-sm"

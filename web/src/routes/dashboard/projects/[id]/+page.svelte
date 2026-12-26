@@ -839,11 +839,6 @@
 		gap: 20px;
 		align-items: start;
 	}
-	main {
-		width: min(var(--content-width), 100% - 32px);
-		margin: auto;
-		padding: 32px 0 48px;
-	}
 	@media (min-width: 920px) {
 		.columns {
 			grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
