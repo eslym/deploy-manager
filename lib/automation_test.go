@@ -479,10 +479,8 @@ func TestBranchDeploymentRetriesTransientFetchesButNotAuthenticationFailures(t *
 func TestJobHistoryRetentionExpiresTerminalWorkButPreservesActiveAndCleanupWork(t *testing.T) {
 	f := newAutomationFixture(t)
 	id := f.createBranch(t, "history-retention")
-	retentionNow := time.Now().UTC()
-	f.app.cfg.JobRetention = time.Hour
-	f.app.cfg.Now = func() time.Time { return retentionNow }
-	old := retentionNow.Add(-2 * time.Hour).UnixNano()
+	retentionNow := f.app.cfg.Now()
+	old := retentionNow.Add(-2 * f.app.cfg.JobRetention).UnixNano()
 	ids := map[string]string{
 		"expired": strings.Repeat("d", 32),
 		"active":  strings.Repeat("e", 32),
