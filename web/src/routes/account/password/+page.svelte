@@ -1,12 +1,16 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { tick } from 'svelte';
 	import { sdk, serverErrorCode } from '../../../lib/sdk/index.js';
 
-	let status = $state('Confirm your current password, then choose a new one.');
+	let status = $state('');
+	let failure = $state('');
+	let signInRequired = $state(false);
 	let busy = $state(false);
 	let complete = $state(false);
 
 	class PasswordChangeError extends Error {}
+	class SignInRequired extends PasswordChangeError {}
 
 	async function send<T>(request: () => Promise<{ data: T }>): Promise<T> {
 		try {
@@ -14,15 +18,13 @@
 		} catch (error) {
 			const code = serverErrorCode(error);
 			if (code === 'auth.session_required')
-				throw new PasswordChangeError(
-					'Your session is no longer valid. Sign in again, then retry.'
-				);
+				throw new SignInRequired('Your session expired. Sign in again, then retry.');
 			if (code === 'auth.login_failed')
 				throw new PasswordChangeError(
 					'Your current password was not accepted. Check it and try again.'
 				);
 			if (code === 'auth.recent_login_required')
-				throw new PasswordChangeError('For security, sign in again before changing your password.');
+				throw new SignInRequired('Sign in again before changing your password.');
 			throw new PasswordChangeError(
 				'The secure password change could not be completed. Check your connection and try again.'
 			);
@@ -31,7 +33,7 @@
 
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
-		if (busy) return;
+		if (busy || complete || signInRequired) return;
 		const form = event.currentTarget as HTMLFormElement;
 		const currentField = form.elements.namedItem('current-password') as HTMLInputElement;
 		const newField = form.elements.namedItem('new-password') as HTMLInputElement;
@@ -42,11 +44,13 @@
 		if (newPassword.length < 12) {
 			currentPassword = '';
 			newPassword = '';
-			status = 'Use a new password with at least 12 characters.';
+			failure = 'Use a new password with at least 12 characters.';
+			currentField.focus();
 			return;
 		}
 		busy = true;
-		status = 'Verifying your current password securely…';
+		failure = '';
+		status = 'Checking your current password…';
 		try {
 			// Keep OPAQUE/WASM out of shared chunks until the user submits.
 			const opaque = await import('@serenity-kit/opaque');
@@ -93,7 +97,7 @@
 			await send(() =>
 				sdk.auth.loginFinish({ transaction: loginTransaction, value: loginRequest })
 			);
-			status = 'Current password verified. Creating a fresh secure registration…';
+			status = 'Saving your new password…';
 			let registrationStart: ReturnType<typeof opaque.client.startRegistration> | null =
 				opaque.client.startRegistration({ password: newPassword });
 			const registrationResponse = await send<{ value: string; transaction?: string }>(() =>
@@ -122,10 +126,11 @@
 			registrationFinish = null;
 			await send(() => sdk.auth.passwordChangeFinish({ value: record }));
 			complete = true;
-			status =
-				'Password changed. Your sessions have been signed out; sign in with your new password.';
+			status = 'Password changed. Sign in with your new password.';
 		} catch (error) {
-			status =
+			status = '';
+			signInRequired = error instanceof SignInRequired;
+			failure =
 				error instanceof PasswordChangeError
 					? error.message
 					: 'Secure password change could not be initialized or completed. Enable JavaScript and WebAssembly, then reload and try again.';
@@ -135,6 +140,8 @@
 			currentField.value = '';
 			newField.value = '';
 			busy = false;
+			await tick();
+			if (!complete && !signInRequired) currentField.focus();
 		}
 	}
 </script>
@@ -144,56 +151,77 @@
 	<meta name="referrer" content="no-referrer" />
 </svelte:head>
 
-<main
-	class="mx-auto my-10 w-[min(100%-2rem,40rem)] rounded-2xl border border-[#e1e6df] bg-white p-[clamp(1.5rem,6vw,2.5rem)] shadow-[0_1.5rem_4rem_rgb(25_44_28_/_8%)]"
->
-	<a class="text-sm text-[#214c30] underline underline-offset-4" href="/dashboard">← Dashboard</a>
-	<p class="mt-6 mb-3 text-xs font-bold tracking-[0.12em] text-[#526957] uppercase">
-		Account security
-	</p>
-	<h1 class="m-0 text-[clamp(1.8rem,7vw,2.35rem)] tracking-[-0.04em]">Change password</h1>
-	<p class="leading-[1.55] text-[#58645b]">
-		Your passwords stay in this browser. You’ll be signed out after the change.
-	</p>
-	<p class="my-6 min-h-6 leading-6" role="status" aria-live="polite">{status}</p>
-	{#if !complete}
-		<form class="grid gap-[0.7rem]" onsubmit={submit}>
-			<label class="font-semibold" for="current-password">Current password</label>
-			<input
-				class="w-full rounded-lg border border-[#aeb9ae] px-3.5 py-3 font-[inherit] focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#82b392]"
-				id="current-password"
-				name="current-password"
-				type="password"
-				autocomplete="current-password"
-				required
-				disabled={busy}
-			/>
-			<label class="mt-2 font-semibold" for="new-password">New password</label>
-			<input
-				class="w-full rounded-lg border border-[#aeb9ae] px-3.5 py-3 font-[inherit] focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#82b392]"
-				id="new-password"
-				name="new-password"
-				type="password"
-				autocomplete="new-password"
-				minlength="12"
-				required
-				disabled={busy}
-			/>
-			<p class="mt-0 mb-2 text-sm leading-[1.55] text-[#58645b]">Use at least 12 characters.</p>
-			<button
-				class="min-h-12 cursor-pointer rounded-lg border-0 bg-[#214c30] font-[inherit] font-semibold text-white focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#82b392] disabled:cursor-wait disabled:opacity-70"
-				type="submit"
-				disabled={busy}
-			>
-				{busy ? 'Changing password…' : 'Change password'}
-			</button>
-		</form>
-	{:else}
-		<button
-			class="min-h-12 cursor-pointer rounded-lg border-0 bg-[#214c30] px-5 font-[inherit] font-semibold text-white focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[#82b392]"
-			onclick={() => goto('/login', { replaceState: true })}
-		>
-			Continue to sign in
-		</button>
+<main class="mx-auto my-8 w-[min(100%-2rem,30rem)] text-sm">
+	{#if !complete && !signInRequired}
+		<a class="text-link" href="/dashboard">← Dashboard</a>
 	{/if}
+	<section class="surface mt-4 grid gap-5 p-5 sm:p-8">
+		<header>
+			<p class="mb-1 font-semibold text-(--muted)">Account security</p>
+			<h1>Change password</h1>
+		</header>
+		<p role="status" class={{ feedback: complete, empty: !status }}>{status}</p>
+		{#if failure}
+			<p class="feedback error" role="alert">{failure}</p>
+		{/if}
+		{#if !complete && !signInRequired}
+			<form class="grid gap-2" onsubmit={submit} aria-busy={busy}>
+				<label class="font-semibold" for="current-password">Current password</label>
+				<input
+					id="current-password"
+					name="current-password"
+					type="password"
+					autocomplete="current-password"
+					required
+					readonly={busy}
+				/>
+				<label class="mt-2 font-semibold" for="new-password">New password</label>
+				<input
+					aria-describedby="password-hint"
+					id="new-password"
+					name="new-password"
+					type="password"
+					autocomplete="new-password"
+					minlength="12"
+					required
+					readonly={busy}
+				/>
+				<p id="password-hint" class="text-(--muted)">Use at least 12 characters.</p>
+				<p class="my-3">Changing your password signs you out on all devices.</p>
+				<button class="primary-action" type="submit" aria-disabled={busy}>
+					{busy ? 'Changing password…' : 'Change password'}
+				</button>
+			</form>
+		{:else}
+			<button
+				class="primary-action"
+				{@attach (button) => button.focus()}
+				onclick={() => goto('/login', { replaceState: true })}
+			>
+				Continue to sign in
+			</button>
+		{/if}
+	</section>
 </main>
+
+<style>
+	input {
+		width: 100%;
+		min-width: 0;
+		padding: 9px 12px;
+		border: 1px solid var(--muted);
+		border-radius: var(--control-radius);
+		background: var(--paper);
+		color: var(--fg);
+		font-size: 1rem;
+	}
+
+	.empty {
+		position: absolute;
+	}
+
+	button[aria-disabled='true'] {
+		cursor: wait;
+		opacity: 0.75;
+	}
+</style>
