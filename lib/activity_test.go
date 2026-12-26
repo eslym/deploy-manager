@@ -34,7 +34,8 @@ func activityGet(t *testing.T, f *automationFixture, suffix string, status int) 
 func TestActivityPagesAndRetention(t *testing.T) {
 	f := newAutomationFixture(t)
 	deployment := f.createBranch(t, "main site")
-	when := time.Now().Add(-60 * 24 * time.Hour).UnixNano()
+	// Background cleanup can run while the page fixtures are being inserted.
+	when := f.app.cfg.Now().Add(-time.Minute).UnixNano()
 	insert := func(n int, status string) string {
 		id := fmt.Sprintf("%032x", n)
 		_, err := f.app.db.Exec(`INSERT INTO deployment_jobs(id,deployment_id,commit_id,generation,status,log,created_at,updated_at) VALUES(?,?,?,1,?,?,?,?)`, id, deployment, f.initialCommit, status, fmt.Sprintf("stored diagnostic %d", n), when, when)
@@ -83,6 +84,10 @@ func TestActivityPagesAndRetention(t *testing.T) {
 	page("?project=" + strings.Repeat("0", 32))
 	if body := activityGet(t, f, "/"+oldest, 200); !strings.Contains(body, `"log":"stored diagnostic 1"`) {
 		t.Fatal(body)
+	}
+	expired := f.app.cfg.Now().Add(-2 * f.app.cfg.JobRetention).UnixNano()
+	if _, err := f.app.db.Exec(`UPDATE deployment_jobs SET created_at=?,updated_at=? WHERE deployment_id=? AND created_at=?`, expired, expired, deployment, when); err != nil {
+		t.Fatal(err)
 	}
 	if err := f.app.cleanupPublications(false); err != nil {
 		t.Fatal(err)
