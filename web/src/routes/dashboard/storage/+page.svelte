@@ -81,69 +81,71 @@
 	</div>
 {/snippet}
 
-<h1>Storage</h1>
-<div id="storage-result" tabindex="-1">
-	{#if notice}<p role="status">{notice}</p>{/if}
-	{#if recovery}
-		<p role="alert">
-			Repository cache recovery is required. Ask an administrator to restart Deploy Manager to
-			complete recovery, then reload this page. Do not clear caches again before recovery.
-		</p>
-	{:else}
-		{#if error}<p role="alert">{error}</p>{/if}
-		{#if measuring}
-			<p role="status">{busy ? 'Clearing cache…' : 'Measuring cache sizes…'}</p>
-		{:else if failed}
+<main>
+	<h1>Storage</h1>
+	<div id="storage-result" tabindex="-1">
+		{#if notice}<p role="status">{notice}</p>{/if}
+		{#if recovery}
 			<p role="alert">
-				Could not load cache sizes.
-				<button
-					onclick={() => {
-						measuring = true;
-						sdk.resources.refresh({ kind: 'projects' });
-					}}>Refresh sizes</button
-				>
+				Repository cache recovery is required. Ask an administrator to restart Deploy Manager to
+				complete recovery, then reload this page. Do not clear caches again before recovery.
 			</p>
-		{/if}
-	{/if}
-</div>
-
-{#if projects}
-	{#if failed || recovery || measuring}<p>Showing last measured sizes.</p>{/if}
-	<section class="summary" aria-labelledby="total">
-		<h2 id="total">{size(total)} in caches</h2>
-		<div class="legend">
-			<span>Git · {size(git)}</span>
-			<span>Git LFS · {size(lfs)}</span>
-		</div>
-		{@render meter(git, lfs)}
-	</section>
-	<section aria-labelledby="by-project">
-		<h2 id="by-project">By project</h2>
-		{#if projects.length}
-			<ul>
-				{#each projects as project (project.id)}
-					<li>
-						<div>
-							<a href="/dashboard/projects/{encodeURIComponent(project.id)}">{project.name}</a>
-							<p class="mono">
-								Git {size(project.gitCacheBytes)} · LFS {size(project.lfsCacheBytes)}
-							</p>
-							{#if project.warning}<p class="warning">{project.warning}</p>{/if}
-						</div>
-						{@render meter(project.gitCacheBytes, project.lfsCacheBytes)}
-						<strong>{size(usage(project))}</strong>
-						<button
-							disabled={busy || failed || recovery || measuring || !usage(project)}
-							onclick={() => (selected = project)}>Clear cache…</button
-						>
-					</li>
-				{/each}
-			</ul>
 		{:else}
-			<p class="empty">No projects yet. <a href="/dashboard/projects">View projects</a></p>
+			{#if error}<p role="alert">{error}</p>{/if}
+			{#if measuring}
+				<p role="status">{busy ? 'Clearing cache…' : 'Measuring cache sizes…'}</p>
+			{:else if failed}
+				<p role="alert">
+					Could not load cache sizes.
+					<button
+						onclick={() => {
+							measuring = true;
+							sdk.resources.refresh({ kind: 'projects' });
+						}}>Refresh sizes</button
+					>
+				</p>
+			{/if}
 		{/if}
-	</section>
-{/if}
+	</div>
+
+	{#if projects}
+		{#if failed || recovery || measuring}<p>Showing last measured sizes.</p>{/if}
+		<section class="summary" aria-labelledby="total">
+			<h2 id="total">{size(total)} in caches</h2>
+			<div class="legend">
+				<span>Git · {size(git)}</span>
+				<span>Git LFS · {size(lfs)}</span>
+			</div>
+			{@render meter(git, lfs)}
+		</section>
+		<section aria-labelledby="by-project">
+			<h2 id="by-project">By project</h2>
+			{#if projects.length}
+				<ul>
+					{#each projects as project (project.id)}
+						<li>
+							<div>
+								<a href="/dashboard/projects/{encodeURIComponent(project.id)}">{project.name}</a>
+								<p class="mono">
+									Git {size(project.gitCacheBytes)} · LFS {size(project.lfsCacheBytes)}
+								</p>
+								{#if project.warning}<p class="warning">{project.warning}</p>{/if}
+							</div>
+							{@render meter(project.gitCacheBytes, project.lfsCacheBytes)}
+							<strong>{size(usage(project))}</strong>
+							<button
+								disabled={busy || failed || recovery || measuring || !usage(project)}
+								onclick={() => (selected = project)}>Clear cache…</button
+							>
+						</li>
+					{/each}
+				</ul>
+			{:else}
+				<p class="empty">No projects yet. <a href="/dashboard/projects">View projects</a></p>
+			{/if}
+		</section>
+	{/if}
+</main>
 
 {#if selected}
 	<dialog {@attach modal} aria-labelledby="confirm" aria-describedby="warning">
