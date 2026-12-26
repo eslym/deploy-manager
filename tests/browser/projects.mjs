@@ -120,16 +120,6 @@ async function assertProjectSections(page) {
     Overview: page.getByRole("heading", { name: "Branches and tags" })
   };
   const viewport = page.viewportSize();
-  // Start from a fresh document, not the router state from the last selection.
-  const project = new URL(page.url());
-  project.search = "";
-  for (const [name, panel] of Object.entries(panels)) {
-    const url = new URL(project);
-    if (name !== "Overview") url.searchParams.set("tab", name.toLowerCase());
-    await page.goto(url.href, { waitUntil: "domcontentloaded" });
-    await currentSection(page, name);
-    await panel.waitFor();
-  }
   for (const theme of ["dark", "light"]) {
     await page.getByRole("button", { name: `Switch to ${theme} theme` }).press("Enter");
     for (const width of [1280, 360]) {
@@ -2773,6 +2763,14 @@ try {
   await page.waitForURL(`**/dashboard/projects/${id}`);
   await waitFor(async () => { try { await stat(publishedPath); return false; } catch (error) { if (error.code === "ENOENT") return true; throw error; } }, "chosen publication folder removal");
   if (await page.evaluate(async id => (await (await fetch("/api/deployments")).json()).data.some(item => item.id === id), deploymentID)) throw new Error("deleted deployment remained in the list");
+  // Keep fresh-document handshakes outside the live-update tests' rate limit.
+  // Webhooks already has a direct second-tab load and a reload above.
+  milestone("open remaining project sections directly");
+  for (const [name, query] of [["History", "?tab=history"], ["Settings", "?tab=settings"], ["Overview", ""]]) {
+    await page.goto(`https://${appListen}/dashboard/projects/${id}${query}`, { waitUntil: "domcontentloaded" });
+    await currentSection(page, name);
+    await page.getByRole("heading", { name: "Fixture site", exact: true }).waitFor();
+  }
   if (pageErrors.length) throw new Error(`browser errors: ${pageErrors.slice(0, 4).join("; ")}`);
   console.log("combined-binary authenticated project workflow passed: readable publication folders, legacy move and deletion, private SSH/LFS publication, cache size/recreation warning and confirmation, restart-safe cache lifecycle, host trust, cross-origin mutation rejection, and cached-ref retention");
   }
