@@ -1794,8 +1794,8 @@ try {
   await assertModalDialog(cacheConfirmation);
   if (!(await cacheConfirmation.evaluate(node => node.matches(":modal"))) || !(await cacheConfirmation.getAttribute("aria-describedby"))) throw new Error("cache confirmation is missing modal or description semantics");
   if (!(await cacheConfirmation.locator('[role="alert"]').count())) throw new Error("cache warning is not announced to assistive technology");
-  await cacheConfirmation.getByText(/no longer reachable from a\s+branch or tag/).waitFor();
-  await cacheConfirmation.getByText(/server can no longer provide/).waitFor();
+  await cacheConfirmation.getByText("no longer reachable from a branch or tag").waitFor();
+  await cacheConfirmation.getByText("server can no longer provide").waitFor();
   await cacheSection.getByRole("button", { name: "Cancel" }).click();
   await page.waitForFunction(() => document.activeElement?.id === "cache-recreate-trigger");
   if (!(await page.evaluate(async id => (await (await fetch("/api/projects")).json()).data.find(project => project.id === id).gitCacheBytes > 0, id))) throw new Error("cancelling cache recreation changed the Git cache");
