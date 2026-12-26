@@ -102,51 +102,49 @@ async function assertDashboardAlignment(context) {
   const main = page.getByRole("main");
   const menu = page.getByRole("button", { name: "Menu", exact: true });
   const brand = page.getByRole("link", { name: "Deploy Manager", exact: true });
-  for (const width of [1280, 360]) {
-    await page.setViewportSize({ width, height: 800 });
-    for (const theme of ["light", "dark"]) {
-      await page.goto(`https://${appListen}/dashboard/unknown/path`);
-      await brand.waitFor();
-      const toggle = page.getByRole("button", { name: `Switch to ${theme} theme` });
-      if (await toggle.isVisible()) await toggle.press("Enter");
-      let baseline;
-      async function check(name, leading) {
-        const heading = main.getByRole("heading", { level: 1, name, exact: true });
-        await heading.waitFor();
-        await page.evaluate(() => document.fonts.ready);
+  const baselines = new Map();
+  async function visit(name, leading) {
+    const heading = main.getByRole("heading", { level: 1, name, exact: true });
+    // Resize in place rather than opening a new live subscription for every combination.
+    for (const load of ["navigation", "reload"]) {
+      if (load === "reload") await page.reload();
+      await heading.waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      for (const width of [1280, 360]) {
+        await page.setViewportSize({ width, height: 800 });
+        const theme = load === "navigation" ? "light" : "dark";
+        const toggle = page.getByRole("button", { name: `Switch to ${theme} theme` });
+        if (await toggle.isVisible()) await toggle.press("Enter");
         await assertFitsViewport(page, name, heading);
         const shell = await brand.boundingBox();
         const content = await main.boundingBox();
         const start = await (leading ?? heading).boundingBox();
         const inset = start.y - shell.y - shell.height;
-        baseline ??= { inset, width: content.width };
+        if (!baselines.has(width)) baselines.set(width, { inset, width: content.width });
+        const baseline = baselines.get(width);
         if (Math.abs(content.x - shell.x) > 1 || Math.abs(start.x - shell.x) > 1 ||
             Math.abs(content.width - baseline.width) > 1 || Math.abs(inset - baseline.inset) > 3 ||
             await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme) !== theme) {
           throw new Error(`${name} (${width}, ${theme}): ${JSON.stringify({ shell, content, start, baseline })}`);
         }
       }
-      async function visit(name, leading) {
-        await check(name, leading);
-        await page.reload();
-        await check(name, leading);
-      }
-      await check("Page not found");
-      await page.getByRole("button", { name: "Account", exact: true }).press("Tab");
-      const back = main.getByRole("link", { name: "Back to projects" });
-      if (!await back.evaluate(node => node === document.activeElement)) throw new Error("Cannot tab to projects");
-      await page.keyboard.press("Enter");
-      await visit("Projects");
-      await main.getByRole("link", { name: "Fixture site", exact: true }).press("Enter");
-      await visit("Fixture site", main.getByRole("navigation", { name: "Breadcrumb" }));
-      await main.getByRole("link", { name: "Production site", exact: true }).press("Enter");
-      await visit("Production site", main.getByRole("link", { name: "Fixture site", exact: true }));
-      for (const label of ["Activity", "Repository keys", "SSH hosts", "Storage"]) {
-        if (await menu.isVisible()) await menu.press("Enter");
-        await page.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: label }).press("Enter");
-        await visit(label === "SSH hosts" ? "SSH host keys" : label);
-      }
     }
+  }
+  await page.goto(`https://${appListen}/dashboard/unknown/path`);
+  await visit("Page not found");
+  await page.getByRole("button", { name: "Account", exact: true }).press("Tab");
+  const back = main.getByRole("link", { name: "Back to projects" });
+  if (!await back.evaluate(node => node === document.activeElement)) throw new Error("Cannot tab to projects");
+  await page.keyboard.press("Enter");
+  await visit("Projects");
+  await main.getByRole("link", { name: "Fixture site", exact: true }).press("Enter");
+  await visit("Fixture site", main.getByRole("navigation", { name: "Breadcrumb" }));
+  await main.getByRole("link", { name: "Production site", exact: true }).press("Enter");
+  await visit("Production site", main.getByRole("link", { name: "Fixture site", exact: true }));
+  for (const label of ["Activity", "Repository keys", "SSH hosts", "Storage"]) {
+    await menu.press("Enter");
+    await page.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: label }).press("Enter");
+    await visit(label === "SSH hosts" ? "SSH host keys" : label);
   }
   await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
   await page.close();
