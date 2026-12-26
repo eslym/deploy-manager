@@ -368,7 +368,8 @@ async function assertPostApprovalCreateFailure(page, origin, hostChanges = false
       await page.waitForFunction(() => document.activeElement?.id === "add-repository-button");
       if (approvals !== 1 || creations !== 2) throw new Error("unexpected request sequence after approved-host repository failure");
       if (await page.getByLabel("Project name").inputValue() !== "Approved host project" || await page.getByLabel("Repository URL").inputValue() !== "git@host.example:owner/site.git" || await page.getByLabel("SSH key").inputValue() !== "fixture-key") throw new Error("repository failure after approval cleared the project form");
-      await page.getByRole("button", { name: "Add repository" }).click();
+      await page.getByText(/selected SSH key has read access/i).waitFor();
+      await page.getByRole("button", { name: "Retry clone" }).press("Enter");
     }
     await page.waitForURL("**/dashboard/projects/ssh-approved-retry");
     if (approvals !== (hostChanges ? 2 : 1) || creations !== 3) throw new Error("repository retry did not follow the current host approval");
@@ -492,6 +493,28 @@ try {
   await page.getByText("No projects yet.", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Add project", exact: true }).first().press("Enter");
   if (!await page.getByLabel("Project name").evaluate(input => input === document.activeElement)) throw new Error("Add project did not focus the form");
+  milestone("reject HTTPS credentials without sending or redisplaying them");
+  const repository = page.getByLabel("Repository URL");
+  const projectName = page.getByLabel("Project name");
+  const leaked = request => request.postData()?.includes("PRIVATE_URL_SENTINEL");
+  const sentSecrets = [];
+  const inspectRequest = request => { if (leaked(request)) sentSecrets.push(request.method()); };
+  page.on("request", inspectRequest);
+  await projectName.fill("My project");
+  await repository.fill("https://user:PRIVATE_URL_SENTINEL@code.example/team/site.git");
+  await repository.press("Enter");
+  await page.getByRole("alert").filter({ hasText: /credentials/i }).waitFor({ timeout: 2500 });
+  if (sentSecrets.length || await repository.inputValue() || (await page.locator("body").innerText()).includes("PRIVATE_URL_SENTINEL")) throw new Error("credential-bearing URL was not discarded safely");
+  page.off("request", inspectRequest);
+  if (await projectName.inputValue() !== "My project") throw new Error("invalid repository cleared the project name");
+  await repository.fill("ssh://git@other.example:2222/team/site.git");
+  await page.getByRole("link", { name: "Manage repository keys" }).waitFor();
+  if (!await page.getByLabel("SSH key").isDisabled() || !await page.getByRole("button", { name: "Add repository" }).isDisabled()) throw new Error("SSH clone available without a repository key");
+  for (const [width, theme] of [[360, "dark"], [1280, "light"]]) {
+    await page.getByRole("button", { name: `Switch to ${theme} theme` }).press("Enter");
+    await page.setViewportSize({ width, height: 900 });
+    if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error(`creation form overflows at ${width}px`);
+  }
   milestone("approve SSH host while adding a repository");
   await page.route("**/api/repository-keys", route => route.fulfill({
     status: 200,
@@ -634,6 +657,7 @@ try {
   milestone("create HTTPS project and retry webhook settings");
   await page.getByLabel("Project name").fill("Fixture site");
   await page.getByLabel("Repository URL").fill(fixtureURL);
+  if (await page.getByLabel("SSH key").count()) throw new Error("HTTPS repository prompted for an SSH key");
   let webhookSettingsGets = 0;
   let webhookRotationPosts = 0;
   await page.route("**/api/projects/*/github-webhook", async route => {
@@ -647,9 +671,25 @@ try {
     }
     await route.continue();
   });
+  let releaseClone;
+  const cloneGate = new Promise(resolve => { releaseClone = resolve; });
+  let cloneRequests = 0;
+  await page.route("**/api/projects", async route => {
+    if (route.request().method() === "POST") {
+      cloneRequests++;
+      await cloneGate;
+    }
+    await route.continue();
+  });
   const createResponse = page.waitForResponse(response => response.url().endsWith("/api/projects") && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Add repository" }).click();
+  await repository.press("Enter");
+  await page.getByRole("status").filter({ hasText: "Cloning repository" }).waitFor();
+  if (!await createButton.isDisabled()) throw new Error("clone submission still enabled during request");
+  await page.keyboard.press("Enter");
+  releaseClone();
   const created = await createResponse;
+  await page.unroute("**/api/projects");
+  if (cloneRequests !== 1) throw new Error(`expected one clone, received ${cloneRequests}`);
   if (created.status() !== 201) throw new Error(`project creation returned ${created.status()}: ${await created.text()}\n${appOutput}`);
   const createdOutcome = await created.json();
   if (createdOutcome.code !== "project.created") throw new Error(`project creation returned ${JSON.stringify(createdOutcome)}`);
@@ -675,6 +715,8 @@ try {
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("heading", { name: "Fixture site", exact: true }).waitFor();
   await page.getByText("No deployments for this project yet.", { exact: true }).waitFor();
+  await page.getByRole("link", { name: "Add a deployment" }).press("Enter");
+  await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "New deployment");
   await assertProjectLayout(page);
   const projectRefresh = page.waitForResponse(response => response.url().endsWith(`/api/projects/${id}/refresh`));
   await page.getByRole("button", { name: "Refresh project branches and tags" }).press("Enter");
@@ -950,6 +992,8 @@ try {
   if (await githubWebhook.getByRole("button", { name: "Reveal secret" }).count()) throw new Error("Another tab can reveal GitHub secret");
   await hookButton("Reveal secret").click();
   if (!(await giteaWebhook.innerText()).includes(rotatedGiteaSecret)) throw new Error("GitHub update replaced Gitea secret");
+  // Return Chromium's foreground frame rate to the page driving the remaining actions.
+  await secondTab.close();
   if (await sendGitea(firstGiteaSecret, "browser-gitea-old") !== 401) throw new Error("old Gitea secret still authenticated after rotation");
   if (await sendGitea(rotatedGiteaSecret, "browser-gitea-new") !== 200) throw new Error("rotated Gitea secret did not authenticate a push");
   await page.reload({ waitUntil: "domcontentloaded" });
@@ -1148,7 +1192,7 @@ try {
   const mainCommit = await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/refs`)).json()).data.find(ref => ref.kind === "branch" && ref.name === "main").commit, id);
   const featureCommit = await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/refs`)).json()).data.find(ref => ref.kind === "branch" && ref.name === "feature/search").commit, id);
   milestone("open rollback history");
-  await page.getByRole("button", { name: "Rollback", exact: true }).click();
+  await page.getByRole("button", { name: "Rollback", exact: true }).press("Enter");
   const history = page.getByRole("region", { name: "Rollback history for Production site" });
   await history.getByText("Page 1", { exact: true }).waitFor();
   let releaseStaleHistory;
@@ -1287,7 +1331,7 @@ try {
   milestone("confirm permanent rollback behavior");
   await history.getByLabel("Search commits").fill("");
   const fullHistory = page.waitForResponse(response => response.url().includes(`/api/deployments/${deploymentID}/history?`));
-  await history.getByRole("button", { name: "Search", exact: true }).click();
+  await history.getByRole("button", { name: "Search", exact: true }).press("Enter");
   if ((await fullHistory).status() !== 200) throw new Error("could not reload rollback history");
   await history.getByRole("button", { name: `Roll back to ${mainCommit.slice(0, 12)}`, exact: true }).click();
   await history.getByRole("radio", { name: /Permanent rollback/ }).check();
