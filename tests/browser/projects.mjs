@@ -1802,19 +1802,19 @@ try {
   await retryHistory.waitFor();
   if ((await page.getByRole("main").innerText()).includes("PRIVATE_HISTORY_ERROR")) throw new Error("History disclosed a server error");
   await retryHistory.press("Enter");
-  const history = page.getByRole("list", { name: "Activity" });
+  const projectHistory = page.getByRole("list", { name: "Activity" });
   for (const [name, destination, commit] of [["Tag release", tagDeployment.id, featureCommit], ["Production site", deploymentID, mainCommit]]) {
-    const link = history.getByRole("link", { name }).first();
+    const link = projectHistory.getByRole("link", { name }).first();
     if (await link.getAttribute("href") !== `/dashboard/projects/${id}/deployments/${destination}`) throw new Error(`History lost the destination for ${name}`);
-    const entry = await history.getByRole("listitem").filter({ hasText: name }).first().innerText();
+    const entry = await projectHistory.getByRole("listitem").filter({ hasText: name }).first().innerText();
     if (!entry.includes("Job commit:") || !entry.includes(`Live commit: ${commit}`)) throw new Error(`History lost the job or live release for ${name}`);
   }
-  await history.getByRole("button", { name: "View log" }).first().press("Enter");
-  await history.locator("pre").waitFor();
+  await projectHistory.getByRole("button", { name: "View log" }).first().press("Enter");
+  await projectHistory.locator("pre").waitFor();
   await page.setViewportSize({ width: 360, height: 800 });
   await assertFitsViewport(page, "Project job log");
   await page.setViewportSize({ width: 1280, height: 900 });
-  await history.getByRole("link", { name: "Production site" }).first().press("Enter");
+  await projectHistory.getByRole("link", { name: "Production site" }).first().press("Enter");
   await page.waitForURL(`**/dashboard/projects/${id}/deployments/${deploymentID}`);
   await page.goBack();
   await currentSection(page, "History");
