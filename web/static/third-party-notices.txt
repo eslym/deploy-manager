@@ -1029,6 +1029,26 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ========================================================================
+github.com/coder/websocket v1.8.15
+Scope: Go requirement (not link inventory)
+
+--- third_party/licenses/current-go/github.com/coder/websocket@v1.8.15/LICENSE.txt ---
+Copyright (c) 2025 Coder
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+========================================================================
 github.com/cyphar/filepath-securejoin v0.6.1
 Scope: Go requirement (not link inventory)
 
@@ -5397,7 +5417,7 @@ THE SOFTWARE.
 
 
 ========================================================================
-golang.org/x/crypto v0.59.0
+golang.org/x/crypto v0.60.0
 Scope: Go requirement (not link inventory)
 
 LICENSE: identical legal text reproduced above.
@@ -5413,7 +5433,7 @@ LICENSE: identical legal text reproduced above.
 PATENTS: identical legal text reproduced above.
 
 ========================================================================
-golang.org/x/net v0.62.0
+golang.org/x/net v0.64.0
 Scope: Go requirement (not link inventory)
 
 LICENSE: identical legal text reproduced above.
@@ -5603,10 +5623,10 @@ SOFTWARE.
 
 
 ========================================================================
-vite 8.3.6
+vite 8.3.8
 Scope: SPA attribution set
 
---- third_party/licenses/frontend/vite@8.3.6/LICENSE.md ---
+--- third_party/licenses/frontend/vite@8.3.8/LICENSE.md ---
 # Vite core license
 Vite is released under the MIT license:
 
@@ -7694,7 +7714,7 @@ Repository: https://github.com/sveltejs/zimmerframe
 
 
 ========================================================================
-Go go1.26.11
+Go go1.26.12
 Scope: Go runtime/toolchain
 
 LICENSE: identical legal text reproduced above.

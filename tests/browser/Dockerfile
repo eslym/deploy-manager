@@ -8,7 +8,7 @@ RUN --mount=type=cache,id=deploy-manager-bun-1.4.4,target=/root/.bun/install/cac
     cd web && bun install --frozen-lockfile && bun run check && bun run lint && bun run build
 
 FROM mcr.microsoft.com/playwright:v1.65.0-noble AS environment
-ARG GO_VERSION=1.26.11
+ARG GO_VERSION=1.26.12
 RUN --mount=type=cache,id=deploy-manager-apt-archives,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=deploy-manager-apt-lists,target=/var/lib/apt/lists,sharing=locked \
     rm -f /etc/apt/apt.conf.d/docker-clean \

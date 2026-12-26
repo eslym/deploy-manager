@@ -19,7 +19,7 @@ COPY web/build /workspace/lib/web
 
 FROM frontend-${FRONTEND_SOURCE} AS frontend
 
-FROM golang:1.26.11-bookworm AS builder
+FROM golang:1.26.12-bookworm AS builder
 WORKDIR /workspace
 COPY go.mod go.sum ./
 RUN --mount=type=cache,id=deploy-manager-go-mod,target=/go/pkg/mod,sharing=locked \

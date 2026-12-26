@@ -56,7 +56,7 @@ and the [current cache-clearing limitation](#caches-and-job-history).
 
 **Building from source**
 
-- Go 1.26.11 or a compatible newer toolchain.
+- Go 1.26.12 or a compatible newer toolchain.
 - Bun 1.4.4, as pinned in the container development environment.
 - A C compiler and libc development headers: SQLite uses CGO.
 

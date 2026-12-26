@@ -1,6 +1,6 @@
 module github.com/eslym/deploy-manager
 
-go 1.26.11
+go 1.26.12
 
 require (
 	entgo.io/ent v0.14.5
@@ -10,8 +10,8 @@ require (
 	github.com/go-git/go-git/v5 v5.19.3
 	github.com/mattn/go-sqlite3 v1.14.53
 	github.com/pressly/goose/v3 v3.30.1
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.62.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.50.0
 )
 

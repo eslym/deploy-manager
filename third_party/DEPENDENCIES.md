@@ -37,6 +37,7 @@ the table below identifies the currently selected versions.
 | `github.com/bytemare/opaque` | `v0.18.0` | Go requirement (not link inventory) | — | [LICENSE](licenses/current-go/github.com/bytemare/opaque@v0.18.0/LICENSE) |
 | `github.com/bytemare/secp256k1` | `v0.3.0` | Go requirement (not link inventory) | — | [LICENSE](licenses/current-go/github.com/bytemare/secp256k1@v0.3.0/LICENSE) |
 | `github.com/cloudflare/circl` | `v1.6.3` | Go requirement (not link inventory) | — | [LICENSE](licenses/go-git/github.com/cloudflare/circl@v1.6.3/LICENSE) |
+| `github.com/coder/websocket` | `v1.8.15` | Go requirement (not link inventory) | — | [LICENSE.txt](licenses/current-go/github.com/coder/websocket@v1.8.15/LICENSE.txt) |
 | `github.com/cyphar/filepath-securejoin` | `v0.6.1` | Go requirement (not link inventory) | — | [COPYING.md](licenses/go-git/github.com/cyphar/filepath-securejoin@v0.6.1/COPYING.md), [LICENSE.BSD](licenses/go-git/github.com/cyphar/filepath-securejoin@v0.6.1/LICENSE.BSD), [LICENSE.MPL-2.0](licenses/go-git/github.com/cyphar/filepath-securejoin@v0.6.1/LICENSE.MPL-2.0) |
 | `github.com/dpotapov/go-spnego` | `v0.0.0-20210315154721-298b63a54430` | Go requirement (not link inventory) | — | [LICENSE](licenses/git-lfs/github.com/dpotapov/go-spnego@v0.0.0-20210315154721-298b63a54430/LICENSE) |
 | `github.com/emirpasic/gods` | `v1.18.1` | Go requirement (not link inventory) | — | [LICENSE](licenses/go-git/github.com/emirpasic/gods@v1.18.1/LICENSE) |
@@ -83,9 +84,9 @@ the table below identifies the currently selected versions.
 | `github.com/zclconf/go-cty` | `v1.14.4` | Go requirement (not link inventory) | — | [LICENSE](licenses/github.com/zclconf/go-cty@v1.14.4/LICENSE) |
 | `github.com/zclconf/go-cty-yaml` | `v1.1.0` | Go requirement (not link inventory) | — | [LICENSE](licenses/github.com/zclconf/go-cty-yaml@v1.1.0/LICENSE), [LICENSE.libyaml](licenses/github.com/zclconf/go-cty-yaml@v1.1.0/LICENSE.libyaml), [NOTICE](licenses/github.com/zclconf/go-cty-yaml@v1.1.0/NOTICE) |
 | `go.uber.org/multierr` | `v1.11.0` | Go requirement (not link inventory) | — | [LICENSE.txt](licenses/goose/go.uber.org/multierr@v1.11.0/LICENSE.txt) |
-| `golang.org/x/crypto` | `v0.59.0` | Go requirement (not link inventory) | — | [LICENSE](licenses/current-go/golang.org/x/crypto@v0.59.0/LICENSE), [PATENTS](licenses/current-go/golang.org/x/crypto@v0.59.0/PATENTS) |
+| `golang.org/x/crypto` | `v0.60.0` | Go requirement (not link inventory) | — | [LICENSE](licenses/current-go/golang.org/x/crypto@v0.60.0/LICENSE), [PATENTS](licenses/current-go/golang.org/x/crypto@v0.60.0/PATENTS) |
 | `golang.org/x/mod` | `v0.42.0` | Go requirement (not link inventory) | — | [LICENSE](licenses/golang.org/x/mod@v0.42.0/LICENSE), [PATENTS](licenses/current-go/golang.org/x/mod@v0.42.0/PATENTS) |
-| `golang.org/x/net` | `v0.62.0` | Go requirement (not link inventory) | — | [LICENSE](licenses/go-git/golang.org/x/net@v0.62.0/LICENSE), [PATENTS](licenses/current-go/golang.org/x/net@v0.62.0/PATENTS) |
+| `golang.org/x/net` | `v0.64.0` | Go requirement (not link inventory) | — | [LICENSE](licenses/current-go/golang.org/x/net@v0.64.0/LICENSE), [PATENTS](licenses/current-go/golang.org/x/net@v0.64.0/PATENTS) |
 | `golang.org/x/sync` | `v0.25.0` | Go requirement (not link inventory) | — | [LICENSE](licenses/current-go/golang.org/x/sync@v0.25.0/LICENSE), [PATENTS](licenses/current-go/golang.org/x/sync@v0.25.0/PATENTS) |
 | `golang.org/x/sys` | `v0.50.0` | Go requirement (not link inventory) | — | [LICENSE](licenses/git-lfs/golang.org/x/sys@v0.50.0/LICENSE), [PATENTS](licenses/current-go/golang.org/x/sys@v0.50.0/PATENTS) |
 | `golang.org/x/text` | `v0.44.0` | Go requirement (not link inventory) | — | [LICENSE](licenses/current-go/golang.org/x/text@v0.44.0/LICENSE), [PATENTS](licenses/current-go/golang.org/x/text@v0.44.0/PATENTS) |
@@ -97,5 +98,5 @@ the table below identifies the currently selected versions.
 | `devalue` | `5.9.4` | SPA attribution set | MIT | [LICENSE](licenses/frontend/devalue@5.9.4/LICENSE) |
 | `esm-env` | `1.2.2` | SPA attribution set | MIT | [LICENSE](licenses/frontend/esm-env@1.2.2/LICENSE) |
 | `tailwindcss` | `4.3.5` | SPA attribution set | MIT | [LICENSE](licenses/frontend/tailwindcss@4.3.5/LICENSE) |
-| `vite` | `8.3.6` | SPA attribution set | MIT | [LICENSE.md](licenses/frontend/vite@8.3.6/LICENSE.md) |
-| `Go` | `go1.26.11` | Go runtime/toolchain | BSD-3-Clause | [LICENSE](licenses/toolchain/Go@go1.26.11/LICENSE), [PATENTS](licenses/toolchain/Go@go1.26.11/PATENTS) |
+| `vite` | `8.3.8` | SPA attribution set | MIT | [LICENSE.md](licenses/frontend/vite@8.3.8/LICENSE.md) |
+| `Go` | `go1.26.12` | Go runtime/toolchain | BSD-3-Clause | [LICENSE](licenses/toolchain/Go@go1.26.12/LICENSE), [PATENTS](licenses/toolchain/Go@go1.26.12/PATENTS) |

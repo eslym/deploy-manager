@@ -18,7 +18,7 @@ is retained at `lib/assets/OPAQUE-LICENSE` and in the frontend notice directory.
 published npm tarball's recorded SHA-512 integrity is
 `Y6v/+hRMn0MdMEk5+/ArM0vPIiFfFEbdTZc7oAx+cWyvGODGezAQ/sMjXBVogf7NsS9z9EV0Ve5paZCVULuedw==`. The
 approved Go implementation is `github.com/bytemare/opaque v0.18.0`; the tested
-Go baseline is Go 1.26.11 with `golang.org/x/crypto v0.59.0` and
+Go baseline is Go 1.26.12 with `golang.org/x/crypto v0.60.0` and
 `golang.org/x/sys v0.50.0`.
 
 The combined build also embeds a readable notice bundle from
@@ -98,7 +98,7 @@ directories. The pinned modules and copied files are:
 | `github.com/sergi/go-diff v1.3.2-0.20230802210424-5b0b94c5c0d3` | `LICENSE` |
 | `github.com/skeema/knownhosts v1.3.1` | `LICENSE`, `NOTICE` |
 | `github.com/xanzy/ssh-agent v0.3.3` | `LICENSE` |
-| `golang.org/x/net v0.62.0` | `LICENSE` |
+| `golang.org/x/net v0.64.0` | `LICENSE` |
 | `gopkg.in/warnings.v0 v0.1.2` | `LICENSE` |
 
 This adds the upstream texts for the go-git graph, but is not a legal review or
