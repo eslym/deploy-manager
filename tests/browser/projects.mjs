@@ -1583,7 +1583,12 @@ try {
       return (await readFile(join(sshPublishedPath, "index.html"), "utf8")) === "SSH fixture site\n" && (await readFile(join(sshPublishedPath, "asset.dat"), "utf8")) === "fixture hydrated LFS asset\n";
     } catch { return false; }
   }, "SSH cached-object publication");
-  const privateJobLog = await page.evaluate(async id => await (await fetch(`/api/deployments/${id}/jobs`)).text(), sshDeployment.body.id);
+  // Files can be visible just before the publication transaction commits.
+  let privateJobLog;
+  await waitFor(async () => {
+    privateJobLog = await page.evaluate(async id => await (await fetch(`/api/deployments/${id}/jobs`)).text(), sshDeployment.body.id);
+    return JSON.parse(privateJobLog).data[0]?.status === "succeeded";
+  }, "completed SSH publication log");
   for (const secret of ["ssh-fixture-private-lfs", "private-fixture-secret", "Bearer"]) {
     if (privateJobLog.includes(secret) || appOutput.includes(secret)) throw new Error(`private LFS secret reached an application or job log (${secret})`);
   }
