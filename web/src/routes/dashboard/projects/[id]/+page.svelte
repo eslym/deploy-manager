@@ -598,7 +598,10 @@
 					</section>
 				{/if}
 				<section class="panel" aria-labelledby="storage-heading">
-					<h2 id="storage-heading">Repository storage</h2>
+					<div class="row">
+						<h2 id="storage-heading">Repository storage</h2>
+						<a href="/dashboard/storage">View storage</a>
+					</div>
 					<p class="mt-2 text-sm text-[#58645b]">
 						Git cache: {formatBytes(project?.gitCacheBytes ?? 0)} · LFS cache: {formatBytes(
 							project?.lfsCacheBytes ?? 0

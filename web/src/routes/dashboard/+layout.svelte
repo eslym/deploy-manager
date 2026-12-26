@@ -4,6 +4,7 @@
 	import {
 		Activity,
 		ChevronDown,
+		HardDrive,
 		KeyRound,
 		LayoutGrid,
 		LockKeyhole,
@@ -24,7 +25,8 @@
 		{ href: '/dashboard/projects', label: 'Projects', icon: LayoutGrid },
 		{ href: '/dashboard/activity', label: 'Activity', icon: Activity },
 		{ href: '/dashboard/keys', label: 'Repository keys', icon: KeyRound },
-		{ href: '/dashboard/ssh-hosts', label: 'SSH hosts', icon: Server }
+		{ href: '/dashboard/ssh-hosts', label: 'SSH hosts', icon: Server },
+		{ href: '/dashboard/storage', label: 'Storage', icon: HardDrive }
 	];
 	let dark = $state(document.documentElement.dataset.theme === 'dark');
 	let open = $state<'navigation' | 'account' | null>(null);
@@ -350,7 +352,7 @@
 			gap: 18px;
 		}
 	}
-	@media (max-width: 850px) {
+	@media (max-width: 980px) {
 		.top {
 			height: 64px;
 			gap: 6px;

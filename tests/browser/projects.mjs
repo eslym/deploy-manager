@@ -205,6 +205,71 @@ async function assertProjectLayout(page) {
   await page.setViewportSize({ width: 1280, height: 900 });
 }
 
+async function clearFromStorage(page, id, siblingId) {
+  milestone("measure and clear one project's caches");
+  const measurements = () => page.evaluate(async () => (await (await fetch("/api/projects")).json()).data);
+  const before = await measurements();
+  const sibling = before.find(project => project.id === siblingId);
+  if (!sibling?.gitCacheBytes) throw new Error("missing populated sibling cache");
+  const size = bytes => {
+    if (bytes < 1024) return `${bytes} B`;
+    const mb = bytes >= 1048576;
+    return `${(bytes / (mb ? 1048576 : 1024)).toLocaleString("en-US", { maximumFractionDigits: 1 })} ${mb ? "MB" : "KB"}`;
+  };
+  const row = projectId => page.getByRole("listitem").filter({ has: page.locator(`a[href="/dashboard/projects/${projectId}"]`) });
+  async function verify(projects) {
+    let git = 0, lfs = 0;
+    for (const project of projects) {
+      git += project.gitCacheBytes;
+      lfs += project.lfsCacheBytes;
+      await row(project.id).getByText(`Git ${size(project.gitCacheBytes)} · LFS ${size(project.lfsCacheBytes)}`, { exact: true }).waitFor();
+    }
+    await page.getByRole("heading", { name: `${size(git + lfs)} in caches`, exact: true }).waitFor();
+    await page.getByText(`Git · ${size(git)}`, { exact: true }).waitFor();
+    await page.getByText(`Git LFS · ${size(lfs)}`, { exact: true }).waitFor();
+  }
+  await page.getByRole("link", { name: "View storage" }).press("Enter");
+  await verify(before);
+  const trigger = row(id).getByRole("button", { name: "Clear cache…" });
+  const dialog = page.getByRole("dialog", { name: /Fixture site/ });
+  await page.getByRole("button", { name: "Switch to dark theme" }).press("Enter");
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 360, height: 740 });
+  await trigger.press("Enter");
+  await dialog.getByText(/Unreachable commits and LFS payloads/).waitFor();
+  if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth || document.querySelector("dialog").scrollWidth > document.querySelector("dialog").clientWidth)) throw new Error("Storage overflows on mobile");
+  await dialog.getByRole("button", { name: "Cancel" }).press("Enter");
+  await dialog.waitFor({ state: "hidden" });
+  if (!await trigger.evaluate(node => node === document.activeElement)) throw new Error("storage cancellation lost focus");
+  if ((await measurements()).find(p => p.id === id).gitCacheBytes !== before.find(p => p.id === id).gitCacheBytes) throw new Error("cancel cleared cache");
+  await page.setViewportSize(viewport);
+  await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
+  const endpoint = `**/api/projects/${id}/cache/recreate`;
+  for (const [code, message] of [["project.cache_recovery_required", /recovery is required/], ["service.unavailable", /Try again shortly/]]) {
+    await page.route(endpoint, route => route.fulfill({ status: 503, json: outcome(code, "Cache unavailable.", null) }), { times: 1 });
+    await trigger.click();
+    await dialog.getByRole("button", { name: "Clear cache", exact: true }).click();
+    await page.getByRole("alert").filter({ hasText: message }).waitFor();
+    if (code === "project.cache_recovery_required") {
+      if (await trigger.isEnabled()) throw new Error("clear available during recovery");
+      await page.reload({ waitUntil: "domcontentloaded" });
+    }
+  }
+  await trigger.click();
+  const response = page.waitForResponse(endpoint);
+  await dialog.getByRole("button", { name: "Clear cache", exact: true }).click();
+  const result = await response;
+  const cleared = await result.json();
+  if (result.status() !== 200 || cleared.code !== "project.cache_cleared" || cleared.data !== null) throw new Error("unexpected clear outcome");
+  const after = await measurements();
+  const unchanged = after.find(project => project.id === siblingId);
+  if (unchanged.gitCacheBytes !== sibling.gitCacheBytes || unchanged.lfsCacheBytes !== sibling.lfsCacheBytes) throw new Error("sibling cache changed");
+  await row(id).getByText("Git 0 B · LFS 0 B").waitFor();
+  await verify(after);
+  await row(id).getByRole("link").click();
+  await page.waitForURL(`**/dashboard/projects/${id}`);
+}
+
 async function assertCacheClearFailureFeedback(page, projectID) {
   const storage = page.getByRole("region", { name: "Repository storage" });
   const dialog = storage.getByRole("dialog");
@@ -400,6 +465,17 @@ try {
   await page.getByText(/You’re signed in/).waitFor({ timeout: 30000 });
   await page.getByRole("navigation", { name: "Dashboard" }).getByRole("link", { name: "Projects", exact: true }).click();
   await page.waitForURL("**/dashboard/projects");
+  await page.getByText("No projects yet.", { exact: true }).waitFor();
+  const dashboardNav = page.getByRole("navigation", { name: "Dashboard" });
+  await page.route("**/api/projects", async route => {
+    await page.getByText("Measuring cache sizes…").waitFor();
+    await route.fulfill({ status: 503, json: outcome("service.unavailable", "Unavailable.") });
+  }, { times: 1 });
+  await dashboardNav.getByRole("link", { name: "Storage" }).press("Enter");
+  await page.getByRole("alert").filter({ hasText: "Could not load cache sizes" }).waitFor();
+  await page.getByRole("button", { name: "Refresh sizes" }).press("Enter");
+  await page.getByRole("heading", { name: "0 B in caches" }).waitFor();
+  await dashboardNav.getByRole("link", { name: "Projects", exact: true }).click();
   await page.getByText("No projects yet.", { exact: true }).waitFor();
   const loadingProjects = page.getByText("Loading projects…");
   let checkedLoading = false;
@@ -728,13 +804,7 @@ try {
     await featureRef.waitFor();
     await cachedReferences.getByText("v1.0", { exact: true }).waitFor();
     if (await page.locator("time[datetime]").first().getAttribute("datetime") !== fetchTime) throw new Error("failed refresh replaced the displayed last successful fetch");
-    const cacheSection = page.getByRole("region", { name: "Repository storage" });
-    await cacheSection.getByRole("button", { name: "Clear cache…" }).click();
-    const cacheCleared = page.waitForResponse(response => response.url().endsWith(`/api/projects/${id}/cache/recreate`));
-    await cacheSection.getByRole("button", { name: "Clear cache", exact: true }).click();
-    const cacheResponse = await cacheCleared;
-    const cacheOutcome = await cacheResponse.json();
-    if (cacheResponse.status() !== 200 || cacheOutcome.code !== "project.cache_cleared" || cacheOutcome.data !== null) throw new Error(`cache clear returned ${JSON.stringify(cacheOutcome)}`);
+    await clearFromStorage(page, id, ordinaryProject.id);
     const projectAfterCacheClear = await page.evaluate(async id => (await (await fetch("/api/projects")).json()).data.find(project => project.id === id), id);
     if (projectAfterCacheClear.gitCacheBytes !== 0 || projectAfterCacheClear.lfsCacheBytes !== 0) throw new Error(`cache sizes were not cleared: ${JSON.stringify(projectAfterCacheClear)}`);
     const refsAfterCacheClear = await page.evaluate(async id => (await (await fetch(`/api/projects/${id}/refs`)).json()).data, id);
@@ -2105,12 +2175,7 @@ try {
   await page.waitForFunction(() => document.activeElement?.id === "cache-recreate-trigger");
   if (!(await page.evaluate(async id => (await (await fetch("/api/projects")).json()).data.find(project => project.id === id).gitCacheBytes > 0, id))) throw new Error("cancelling cache recreation changed the Git cache");
   const liveBeforeCacheRecreation = await readFile(join(publishedPath, "index.html"), "utf8");
-  await cacheSection.getByRole("button", { name: "Clear cache…" }).click();
-  const cacheRecreation = page.waitForResponse(response => response.url().endsWith(`/api/projects/${id}/cache/recreate`));
-  await cacheSection.getByRole("button", { name: "Clear cache", exact: true }).click();
-  const cacheRecreationResponse = await cacheRecreation;
-  if (cacheRecreationResponse.status() !== 200 || (await cacheRecreationResponse.json()).code !== "project.cache_cleared") throw new Error(`confirmed cache clearing returned an unexpected outcome (${cacheRecreationResponse.status()})`);
-  await page.waitForFunction(() => document.activeElement?.id === "cache-recreate-trigger");
+  await clearFromStorage(page, id, ordinaryProject.id);
   const recreatedProject = await page.evaluate(async id => (await (await fetch("/api/projects")).json()).data.find(project => project.id === id), id);
   if (recreatedProject.gitCacheBytes !== 0 || recreatedProject.lfsCacheBytes !== 0) throw new Error(`cache sizes after recreation are not zero: ${JSON.stringify(recreatedProject)}`);
   await cacheSection.getByText("Git cache: 0 bytes · LFS cache: 0 bytes").waitFor();
