@@ -86,6 +86,10 @@
 	let actionController: AbortController | undefined;
 	let resourceDisposers: Array<() => void> = [];
 	let selected = $derived(page.params.id ?? '');
+	const sections = ['Overview', 'History', 'Webhooks', 'Settings'] as const;
+	let section = $derived(
+		sections.find((name) => name.toLowerCase() === page.url.searchParams.get('tab')) ?? 'Overview'
+	);
 	let project = $derived(projects.find((item) => item.id === selected));
 	let assignedKey = $derived(repositoryKeys.find((key) => key.id === project?.keyId));
 	let loading = $state(true);
@@ -416,7 +420,15 @@
 		cacheRecreateNotice = '';
 		cacheClearedProject = '';
 	}
+	let subscribedProject: string | undefined;
 	afterNavigate(() => {
+		if (section !== 'Settings') {
+			projectDeleteConfirmation = '';
+			closeCacheRecreateConfirmation(false);
+			lfsInternalConfirmation = false;
+		}
+		if (subscribedProject === selected) return;
+		subscribedProject = selected;
 		for (const dispose of resourceDisposers) dispose();
 		resourceDisposers = [];
 		loadDetail();
@@ -505,7 +517,7 @@
 	<nav aria-label="Breadcrumb">
 		<a href="/dashboard/projects">Projects</a>
 		<ChevronRight size={14} />
-		<span aria-current="page">Project overview</span>
+		<span aria-current="page">Project {section.toLowerCase()}</span>
 	</nav>
 	{#if loading}
 		<h1>Loading project…</h1>
@@ -529,10 +541,18 @@
 		<button onclick={loadProjects} disabled={busy}>Refresh project status</button>
 	{/if}
 	{#if !loading && !missing && project && !cleanupPending}
+		<nav class="sections" aria-label="Project sections" data-sveltekit-keepfocus>
+			{#each sections as name (name)}
+				<a
+					href={page.url.pathname + (name === 'Overview' ? '' : `?tab=${name.toLowerCase()}`)}
+					aria-current={section === name ? 'page' : undefined}>{name}</a
+				>
+			{/each}
+		</nav>
 		{#key selected}
-			<Deployments projectId={selected} onCount={(count) => (deploymentCount = count)} />
+			<Deployments projectId={selected} {section} onCount={(count) => (deploymentCount = count)} />
 		{/key}
-		<div class="columns">
+		{#if section === 'Overview'}
 			<section class="panel" aria-labelledby="refs-heading">
 				<div class="row">
 					<div>
@@ -586,247 +606,251 @@
 					{/each}
 				</ul>
 			</section>
-			<div class="stack">
-				{#if project.url.startsWith('ssh://')}
-					<section class="panel">
-						<h2>Repository access</h2>
-						<p>Assigned key: <strong>{assignedKey?.name ?? project.keyId ?? 'None'}</strong></p>
-						{#if keysReadError}<p role="alert">{keysReadError}</p>{/if}
-						{#if keyError}<p role="alert">{keyError}</p>{/if}
-						{#if keyNotice}<p role="status">{keyNotice}</p>{/if}
-						<div class="row">
-							<select
-								aria-label="SSH key"
-								bind:value={keyAssignments[project.id]}
-								onchange={() => dirtyKeyAssignments.add(selected)}
-							>
-								<option value="">Choose a key</option>
-								{#each repositoryKeys as key (key.id)}<option value={key.id}>{key.name}</option
-									>{/each}
-							</select>
-							<button
-								onclick={() => project && assignKey(project)}
-								disabled={busy || assigning || !keyAssignments[selected]}>Change SSH key</button
-							>
-						</div>
-						<div class="row">
-							<a href="/dashboard/keys">Manage repository keys</a>
-							<a href="/dashboard/ssh-hosts">Review SSH host warnings</a>
-						</div>
-					</section>
-				{/if}
-				<section class="panel" aria-labelledby="storage-heading">
-					<div class="row">
-						<h2 id="storage-heading">Repository storage</h2>
-						<a href="/dashboard/storage">View storage</a>
-					</div>
-					<p class="mt-2 text-sm text-(--muted)">
-						Git cache: {formatBytes(project?.gitCacheBytes ?? 0)} · LFS cache: {formatBytes(
-							project?.lfsCacheBytes ?? 0
-						)}
-					</p>
-					{#if cacheRecreateError && cacheRecreateConfirmation !== project?.id}<p
-							id="cache-recreate-error"
-							tabindex="-1"
-							role="alert"
-							class="feedback error"
-						>
-							{cacheRecreateError}
-						</p>{/if}
-					{#if cacheRecreateNotice}<p role="status" class="mt-2 text-sm">
-							{cacheRecreateNotice}
-						</p>{/if}
-					{#if cacheRecreateConfirmation === project?.id}
-						<dialog
-							id="cache-recreate-dialog"
-							{@attach cacheRecreateModal}
-							class="app-modal"
-							aria-labelledby="cache-recreate-title"
-							aria-describedby="cache-recreate-warning"
-						>
-							<h2 id="cache-recreate-title" class="wrap-anywhere">
-								{cacheClearedProject === project?.id
-									? 'Repository storage cleared'
-									: 'Confirm clearing repository storage'} for {project.name}
-							</h2>
-							{#if cacheClearedProject === project?.id}
-								<p id="cache-recreate-warning" class="mt-2 text-sm">
-									Live files stay in place. Showing last measured sizes.
-								</p>
-							{:else}
-								<p id="cache-recreate-warning" role="alert" class="feedback warning">
-									This clears both Git and Git LFS caches without immediately fetching them again.
-									Live files stay in place. You may permanently lose commits no longer reachable
-									from a branch or tag, plus Git LFS files the server can no longer provide. You may
-									lose the ability to redeploy or roll back releases that need them.
-								</p>
-							{/if}
-							{#if cacheRecreateError}<p role="alert" class="feedback error">
-									{cacheRecreateError}
-								</p>{/if}
-							<div class="mt-4 flex flex-wrap justify-end gap-2">
-								<button
-									id="cache-recreate-confirm"
-									class={{ danger: cacheClearedProject !== project.id }}
-									onclick={() => project && recreateCache(project)}
-									disabled={cacheRecoveryRequired || cacheRecreateBusy || !project}
-									>{cacheClearedProject === project?.id ? 'Refresh sizes' : 'Clear cache'}</button
-								>
-								<button
-									onclick={() => closeCacheRecreateConfirmation()}
-									disabled={cacheRecreateBusy}
-									>{cacheRecoveryRequired || cacheClearedProject === project?.id
-										? 'Close'
-										: 'Cancel'}</button
-								>
-							</div>
-						</dialog>
-					{:else}
-						<button
-							id="cache-recreate-trigger"
-							data-cache-recreate-trigger={project?.id ?? ''}
-							class="mt-2"
-							onclick={() => project && openCacheRecreateConfirmation(project)}
-							disabled={cacheRecoveryRequired || cacheRecreateBusy || !project}>Clear cache…</button
-						>
-					{/if}
-				</section>
+		{:else if section === 'Webhooks'}
+			<div class="columns hooks">
+				{#key selected}
+					{#each ['github', 'gitea'] as const as provider (provider)}
+						<WebhookSetup projectId={selected} projectName={project.name} {provider} />
+					{/each}
+				{/key}
 			</div>
-		</div>
-		<div class="columns">
-			<section class="panel">
-				<h2>Git LFS destinations</h2>
-				<p class="mt-2">
-					These destinations apply to all deployments in this project. Saving does not publish a
-					release. Verify each HTTPS destination independently before saving.
-				</p>
-				{#if lfsLoading}
-					<p role="status">Loading settings…</p>
-				{:else}
-					{#if lfsError}<p role="alert">{lfsError}</p>{/if}
-					{#if lfsNotice}<p role="status">{lfsNotice}</p>{/if}
-					<form class="mt-4 grid gap-4 text-sm" onsubmit={saveLfsSettings}>
-						<label class="grid gap-1 font-medium" for="lfs-endpoint"
-							>LFS server URL
-							<input
-								id="lfs-endpoint"
-								class="mono"
-								disabled={lfsBusy}
-								oninput={resetLfsVerification}
-								bind:value={lfsEndpoint}
-								placeholder="https://lfs.example.com/owner/repository.git/info/lfs"
-							/>
-						</label>
-						{#if lfsSuggestedEndpoint}
-							<div class="grid gap-2 rounded-(--control-radius) bg-(--faint) p-3">
-								<p>Suggestion (not approved): <code>{lfsSuggestedEndpoint}</code></p>
+		{:else if section === 'Settings'}
+			<div class="columns">
+				<div class="stack">
+					{#if project.url.startsWith('ssh://')}
+						<section class="panel">
+							<h2>Repository access</h2>
+							<p>Assigned key: <strong>{assignedKey?.name ?? project.keyId ?? 'None'}</strong></p>
+							{#if keysReadError}<p role="alert">{keysReadError}</p>{/if}
+							{#if keyError}<p role="alert">{keyError}</p>{/if}
+							{#if keyNotice}<p role="status">{keyNotice}</p>{/if}
+							<div class="row">
+								<select
+									aria-label="SSH key"
+									bind:value={keyAssignments[project.id]}
+									onchange={() => dirtyKeyAssignments.add(selected)}
+								>
+									<option value="">Choose a key</option>
+									{#each repositoryKeys as key (key.id)}<option value={key.id}>{key.name}</option
+										>{/each}
+								</select>
 								<button
-									type="button"
-									disabled={lfsBusy}
-									onclick={() => {
-										resetLfsVerification();
-										lfsEndpoint = lfsSuggestedEndpoint;
-									}}>Use suggestion</button
+									onclick={() => project && assignKey(project)}
+									disabled={busy || assigning || !keyAssignments[selected]}>Change SSH key</button
 								>
 							</div>
-						{/if}
-						<label class="grid gap-1 font-medium" for="lfs-origins"
-							>Object download origins
-							<textarea
-								id="lfs-origins"
-								class="mono py-2"
-								rows="4"
-								disabled={lfsBusy}
-								oninput={resetLfsVerification}
-								bind:value={lfsOrigins}
-								placeholder="https://objects.example.com"
-								aria-describedby="lfs-origins-note"></textarea>
-						</label>
-						<p id="lfs-origins-note" class="-mt-3">
-							Enter one exact HTTPS origin per line, such as https://objects.example.com:8443. Do
-							not include paths or credentials.
+							<div class="row">
+								<a href="/dashboard/keys">Manage repository keys</a>
+								<a href="/dashboard/ssh-hosts">Review SSH host warnings</a>
+							</div>
+						</section>
+					{/if}
+					<section class="panel" aria-labelledby="storage-heading">
+						<div class="row">
+							<h2 id="storage-heading">Repository storage</h2>
+							<a href="/dashboard/storage">View storage</a>
+						</div>
+						<p class="mt-2 text-sm text-(--muted)">
+							Git cache: {formatBytes(project?.gitCacheBytes ?? 0)} · LFS cache: {formatBytes(
+								project?.lfsCacheBytes ?? 0
+							)}
 						</p>
-						<label class="flex items-start gap-2">
-							<input
-								type="checkbox"
-								class="mt-1"
-								disabled={lfsBusy}
-								onchange={resetLfsVerification}
-								bind:checked={lfsAllowInternal}
-							/>
-							<span>Allow downloads from internal network addresses</span>
-						</label>
-						{#if lfsAllowInternal}
-							<label
-								class="flex items-start gap-2 rounded-(--control-radius) bg-(--gold) p-3 text-(--warn)"
+						{#if cacheRecreateError && cacheRecreateConfirmation !== project?.id}<p
+								id="cache-recreate-error"
+								tabindex="-1"
+								role="alert"
+								class="feedback error"
 							>
+								{cacheRecreateError}
+							</p>{/if}
+						{#if cacheRecreateNotice}<p role="status" class="mt-2 text-sm">
+								{cacheRecreateNotice}
+							</p>{/if}
+						{#if cacheRecreateConfirmation === project?.id}
+							<dialog
+								id="cache-recreate-dialog"
+								{@attach cacheRecreateModal}
+								class="app-modal"
+								aria-labelledby="cache-recreate-title"
+								aria-describedby="cache-recreate-warning"
+							>
+								<h2 id="cache-recreate-title" class="wrap-anywhere">
+									{cacheClearedProject === project?.id
+										? 'Repository storage cleared'
+										: 'Confirm clearing repository storage'} for {project.name}
+								</h2>
+								{#if cacheClearedProject === project?.id}
+									<p id="cache-recreate-warning" class="mt-2 text-sm">
+										Live files stay in place. Showing last measured sizes.
+									</p>
+								{:else}
+									<p id="cache-recreate-warning" role="alert" class="feedback warning">
+										This clears both Git and Git LFS caches without immediately fetching them again.
+										Live files stay in place. You may permanently lose commits no longer reachable
+										from a branch or tag, plus Git LFS files the server can no longer provide. You
+										may lose the ability to redeploy or roll back releases that need them.
+									</p>
+								{/if}
+								{#if cacheRecreateError}<p role="alert" class="feedback error">
+										{cacheRecreateError}
+									</p>{/if}
+								<div class="mt-4 flex flex-wrap justify-end gap-2">
+									<button
+										id="cache-recreate-confirm"
+										class={{ danger: cacheClearedProject !== project.id }}
+										onclick={() => project && recreateCache(project)}
+										disabled={cacheRecoveryRequired || cacheRecreateBusy || !project}
+										>{cacheClearedProject === project?.id ? 'Refresh sizes' : 'Clear cache'}</button
+									>
+									<button
+										onclick={() => closeCacheRecreateConfirmation()}
+										disabled={cacheRecreateBusy}
+										>{cacheRecoveryRequired || cacheClearedProject === project?.id
+											? 'Close'
+											: 'Cancel'}</button
+									>
+								</div>
+							</dialog>
+						{:else}
+							<button
+								id="cache-recreate-trigger"
+								data-cache-recreate-trigger={project?.id ?? ''}
+								class="mt-2"
+								onclick={() => project && openCacheRecreateConfirmation(project)}
+								disabled={cacheRecoveryRequired || cacheRecreateBusy || !project}
+								>Clear cache…</button
+							>
+						{/if}
+					</section>
+				</div>
+				<section class="panel">
+					<h2>Git LFS destinations</h2>
+					<p class="mt-2">
+						These destinations apply to all deployments in this project. Saving does not publish a
+						release. Verify each HTTPS destination independently before saving.
+					</p>
+					{#if lfsLoading}
+						<p role="status">Loading settings…</p>
+					{:else}
+						{#if lfsError}<p role="alert">{lfsError}</p>{/if}
+						{#if lfsNotice}<p role="status">{lfsNotice}</p>{/if}
+						<form class="mt-4 grid gap-4 text-sm" onsubmit={saveLfsSettings}>
+							<label class="grid gap-1 font-medium" for="lfs-endpoint"
+								>LFS server URL
+								<input
+									id="lfs-endpoint"
+									class="mono"
+									disabled={lfsBusy}
+									oninput={resetLfsVerification}
+									bind:value={lfsEndpoint}
+									placeholder="https://lfs.example.com/owner/repository.git/info/lfs"
+								/>
+							</label>
+							{#if lfsSuggestedEndpoint}
+								<div class="grid gap-2 rounded-(--control-radius) bg-(--faint) p-3">
+									<p>Suggestion (not approved): <code>{lfsSuggestedEndpoint}</code></p>
+									<button
+										type="button"
+										disabled={lfsBusy}
+										onclick={() => {
+											resetLfsVerification();
+											lfsEndpoint = lfsSuggestedEndpoint;
+										}}>Use suggestion</button
+									>
+								</div>
+							{/if}
+							<label class="grid gap-1 font-medium" for="lfs-origins"
+								>Object download origins
+								<textarea
+									id="lfs-origins"
+									class="mono py-2"
+									rows="4"
+									disabled={lfsBusy}
+									oninput={resetLfsVerification}
+									bind:value={lfsOrigins}
+									placeholder="https://objects.example.com"
+									aria-describedby="lfs-origins-note"></textarea>
+							</label>
+							<p id="lfs-origins-note" class="-mt-3">
+								Enter one exact HTTPS origin per line, such as https://objects.example.com:8443. Do
+								not include paths or credentials.
+							</p>
+							<label class="flex items-start gap-2">
 								<input
 									type="checkbox"
 									class="mt-1"
 									disabled={lfsBusy}
-									bind:checked={lfsInternalConfirmation}
+									onchange={resetLfsVerification}
+									bind:checked={lfsAllowInternal}
 								/>
-								<span
-									>I independently verified the internal destinations and intend to allow them.</span
-								>
+								<span>Allow downloads from internal network addresses</span>
 							</label>
-						{/if}
-						<button disabled={lfsBusy || !project || (lfsAllowInternal && !lfsInternalConfirmation)}
-							>Save LFS settings</button
-						>
-					</form>
+							{#if lfsAllowInternal}
+								<label
+									class="flex items-start gap-2 rounded-(--control-radius) bg-(--gold) p-3 text-(--warn)"
+								>
+									<input
+										type="checkbox"
+										class="mt-1"
+										disabled={lfsBusy}
+										bind:checked={lfsInternalConfirmation}
+									/>
+									<span
+										>I independently verified the internal destinations and intend to allow them.</span
+									>
+								</label>
+							{/if}
+							<button
+								disabled={lfsBusy || !project || (lfsAllowInternal && !lfsInternalConfirmation)}
+								>Save LFS settings</button
+							>
+						</form>
+					{/if}
+				</section>
+			</div>
+			<section class="panel row">
+				{#if deploymentCount === null}
+					<p>Deployment count unavailable. Check deployments before deleting this project.</p>
+				{:else if deploymentCount > 0}
+					<p>Projects with deployments cannot be deleted. Remove all deployments first.</p>
+				{:else}
+					<p>Deleting this project permanently removes its settings and repository cache.</p>
+				{/if}
+				<button
+					class="danger"
+					onclick={() => (projectDeleteConfirmation = selected)}
+					disabled={busy || assigning || checkingDeletion || deploymentCount !== 0}
+					>Delete project</button
+				>
+				{#if projectDeleteConfirmation === selected}
+					<dialog
+						class="app-modal"
+						{@attach deleteModal}
+						aria-label="Confirm project deletion"
+						aria-describedby="delete-message"
+					>
+						<h2>Delete “{project.name}”?</h2>
+						<code>{project.url}</code>
+						<p id="delete-message">
+							This permanently removes the project and its cache. Projects with deployments cannot
+							be deleted.
+						</p>
+						<div class="row">
+							<button
+								id="cancel-delete"
+								onclick={() => (projectDeleteConfirmation = '')}
+								disabled={busy}>Cancel</button
+							>
+							<button
+								class="danger"
+								onclick={() => project && deleteProject(project)}
+								disabled={busy || deploymentCount !== 0}>Confirm delete</button
+							>
+						</div>
+					</dialog>
 				{/if}
 			</section>
-			<div class="stack hooks">
-				{#key selected}
-					{#each ['github', 'gitea'] as const as provider (provider)}
-						<WebhookSetup projectId={selected} projectName={project?.name ?? selected} {provider} />
-					{/each}
-				{/key}
-			</div>
-		</div>
-		<section class="panel row">
-			{#if deploymentCount === null}
-				<p>Deployment count unavailable. Check deployments before deleting this project.</p>
-			{:else if deploymentCount > 0}
-				<p>Projects with deployments cannot be deleted. Remove all deployments first.</p>
-			{:else}
-				<p>Deleting this project permanently removes its settings and repository cache.</p>
-			{/if}
-			<button
-				class="danger"
-				onclick={() => (projectDeleteConfirmation = selected)}
-				disabled={busy || assigning || checkingDeletion || deploymentCount !== 0}
-				>Delete project</button
-			>
-			{#if projectDeleteConfirmation === selected}
-				<dialog
-					class="app-modal"
-					{@attach deleteModal}
-					aria-label="Confirm project deletion"
-					aria-describedby="delete-message"
-				>
-					<h2>Delete “{project.name}”?</h2>
-					<code>{project.url}</code>
-					<p id="delete-message">
-						This permanently removes the project and its cache. Projects with deployments cannot be
-						deleted.
-					</p>
-					<div class="row">
-						<button
-							id="cancel-delete"
-							onclick={() => (projectDeleteConfirmation = '')}
-							disabled={busy}>Cancel</button
-						>
-						<button
-							class="danger"
-							onclick={() => project && deleteProject(project)}
-							disabled={busy || deploymentCount !== 0}>Confirm delete</button
-						>
-					</div>
-				</dialog>
-			{/if}
-		</section>
+		{/if}
 	{/if}
 </main>
 
@@ -841,7 +865,7 @@
 	}
 	@media (min-width: 920px) {
 		.columns {
-			grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+			grid-template-columns: repeat(2, minmax(0, 1fr));
 		}
 	}
 	nav,
@@ -863,6 +887,24 @@
 	}
 	header {
 		gap: 16px;
+	}
+	.sections {
+		flex-wrap: wrap;
+		border-bottom: 1px solid var(--line);
+	}
+	.sections a {
+		padding: 10px 12px;
+		color: var(--muted);
+		font-weight: 600;
+		border-bottom: 3px solid transparent;
+	}
+	.sections a[aria-current] {
+		color: var(--accent);
+		border-color: currentColor;
+	}
+	.sections a:focus-visible {
+		outline: 3px solid var(--accent);
+		outline-offset: 2px;
 	}
 	.mark {
 		flex: none;
