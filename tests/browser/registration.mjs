@@ -536,9 +536,27 @@ try {
   await authPage.setViewportSize({ width: 1280, height: 900 });
   await authPage.waitForTimeout(50);
   await authPage.getByRole("heading", { name: "Repository keys" }).waitFor({ timeout: 30000 });
+  await button("Generate key").press("Enter", { timeout: 5000 });
   await authPage.getByLabel("Key name").fill("generated integration key");
   await authPage.getByRole("button", { name: "Create Ed25519 key" }).click();
   await authPage.getByText("generated integration key").waitFor({ timeout: 30000 });
+  await authPage.getByRole("dialog").waitFor({ state: "detached" });
+  await authPage.setViewportSize({ width: 320, height: 720 });
+  await button("Switch to dark theme").click();
+  const publicText = await authPage.locator("li code").innerText();
+  await authPage.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: secureOrigin });
+  await button("Copy public key").press("Enter");
+  await authPage.getByRole("status").filter({ hasText: "Public key copied." }).waitFor();
+  if (await authPage.evaluate(() => navigator.clipboard.readText()) !== publicText) throw new Error("copied wrong public key");
+  await authPage.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true }));
+  await button("Copy public key").press("Enter");
+  await authPage.getByRole("status").filter({ hasText: "Copy the selected public key manually." }).waitFor();
+  if (await authPage.evaluate(() => getSelection().toString()) !== publicText) throw new Error("manual copy selection incomplete");
+  if (await authPage.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error("narrow key list overflow");
+  await authPage.evaluate(() => { delete navigator.clipboard; });
+  await button("Switch to light theme").click();
+  await authPage.setViewportSize({ width: 1280, height: 900 });
+  await button("Import key").press("Enter");
   const rejectedKeyText = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nnot-a-key\n-----END ENCRYPTED PRIVATE KEY-----";
   await authPage.getByLabel("Name for imported key").fill("rejected key");
   await authPage.getByLabel("Private key").fill(rejectedKeyText);
@@ -560,6 +578,7 @@ try {
     throw new Error(`rejected repository key response ${rejectedKeyResponse.status()} arrived in ${rejectedKeyResponseMs}ms but no alert remained visible: ${JSON.stringify(state)}`);
   }
   if (rejectedKeyResponse.ok()) throw new Error(`invalid encrypted repository key unexpectedly succeeded (${rejectedKeyResponse.status()})`);
+  if (await authPage.getByLabel("Private key").inputValue()) throw new Error("rejected key remained in form");
   await authPage.waitForTimeout(250);
   const alertAfterListRefresh = await authPage.evaluate(() => document.querySelector('[role="alert"]')?.textContent?.trim() ?? "");
   if (!alertAfterListRefresh) throw new Error(`rejected repository key response ${rejectedKeyResponse.status()} arrived in ${rejectedKeyResponseMs}ms, but its alert was cleared by a later UI update`);
@@ -579,7 +598,10 @@ try {
   await authPage.getByLabel("Private key").fill(importedPrivateKey);
   await authPage.getByRole("button", { name: "Import private key" }).click();
   await authPage.getByText("imported integration key").waitFor({ timeout: 30000 });
+  await authPage.getByRole("dialog").waitFor({ state: "detached" });
+  await button("Import key").press("Enter");
   if (await authPage.getByLabel("Private key").inputValue()) throw new Error("imported private key remained in the browser form");
+  await authPage.keyboard.press("Escape");
   const listedKeys = await authPage.evaluate(async () => (await (await fetch("/api/repository-keys")).json()).data);
   if (listedKeys.length !== 3 || listedKeys.some(key => !key.publicKey || !key.fingerprint || Object.keys(key).some(field => /private|ciphertext/i.test(field)))) throw new Error("key list did not contain only public metadata");
   if ((await authPage.locator("body").innerText()).includes(importedPrivateKey)) throw new Error("private key appeared in dashboard content");
