@@ -802,6 +802,8 @@ func serveAsset(w http.ResponseWriter, r *http.Request, name string, data []byte
 			contentType = "text/javascript; charset=utf-8"
 		case ".wasm":
 			contentType = "application/wasm"
+		case ".woff":
+			contentType = "font/woff"
 		case ".css":
 			contentType = "text/css; charset=utf-8"
 		case ".html":
@@ -827,7 +829,7 @@ func serveAsset(w http.ResponseWriter, r *http.Request, name string, data []byte
 
 // SvelteKit's route announcer has this fixed style attribute. Permit only its
 // exact hash; arbitrary inline styles remain blocked.
-const baseContentSecurityPolicy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; style-src-attr 'unsafe-hashes' 'sha256-S8qMpvofolR8Mpjy4kQvEm7m1q8clzU4dfDH0AmvZjo='; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"
+const baseContentSecurityPolicy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; style-src-attr 'unsafe-hashes' 'sha256-S8qMpvofolR8Mpjy4kQvEm7m1q8clzU4dfDH0AmvZjo='; font-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"
 
 func shellContentSecurityPolicy(html []byte) string {
 	policy := baseContentSecurityPolicy

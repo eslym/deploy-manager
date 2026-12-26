@@ -12,7 +12,7 @@ const legalName = /^(license|licence|copying|notice|patents|copyright)/i;
 // Conservative SPA/runtime/CSS/helper attribution, not whole-package shipment.
 const frontend = [
   '@serenity-kit/opaque', '@sveltejs/kit', 'svelte', 'clsx', 'devalue',
-  'esm-env', 'tailwindcss', 'vite',
+  'esm-env', 'tailwindcss', 'vite', '@lucide/svelte',
 ];
 const go = (...args) => execFileSync('go', args, { cwd: root, encoding: 'utf8' }).trim();
 const bytes = (path) => readFileSync(path);
@@ -92,6 +92,7 @@ outputs.set(join(root, 'third_party/DEPENDENCIES.md'), Buffer.from(inventory.joi
 
 const publicNotice = [
   'Deploy Manager — third-party notices', '',
+  'Inter fonts: /fonts/OFL.txt', '',
   'These notices accompany the currently selected Go and browser components.',
   "They do not relicense third-party code under the application's license.",
   'This is a partial inventory, not complete distribution clearance: the exact',
