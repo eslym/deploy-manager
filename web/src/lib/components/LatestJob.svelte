@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { sdk } from '#lib/sdk/index.js';
-	import type { DeploymentJob } from '#lib/sdk/deployments.js';
-	import { jobHref, jobLabel, shortCommit } from '#lib/job-presentation.js';
+	import { jobResults, type DeploymentJob } from '#lib/sdk/deployments.js';
+	import { jobHref, jobInterrupted, shortCommit } from '#lib/job-presentation.js';
 
 	let { projectId, deploymentId }: { projectId: string; deploymentId: string } = $props();
 	let latest = $state.raw<DeploymentJob | null>();
@@ -39,7 +39,8 @@
 		{:else if latest === null}
 			No jobs found.
 		{:else}
-			<p>Job status: {jobLabel(latest)}</p>
+			<p>Job status: {jobResults[latest.status]}</p>
+			{#if jobInterrupted(latest)}<p>This job was interrupted.</p>{/if}
 			<p>
 				Job commit: <code title={latest.commit}>{shortCommit(latest.commit) || 'Not resolved'}</code
 				>

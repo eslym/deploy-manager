@@ -29,7 +29,11 @@ export type JobStatus = keyof typeof jobResults;
 export const isJobStatus = (value: unknown): value is JobStatus =>
 	typeof value === 'string' && Object.hasOwn(jobResults, value);
 
-export interface Deployment {
+type LatestJob =
+	| { latestJobId: string; latestJobStatus: JobStatus }
+	| { latestJobId?: never; latestJobStatus?: never };
+
+export type Deployment = LatestJob & {
 	id: string;
 	projectId: string;
 	name: string;
@@ -38,28 +42,25 @@ export interface Deployment {
 	targetName?: string;
 	automationPaused: boolean;
 	liveCommit?: string;
-	latestJobId?: string;
-	latestJobStatus?: JobStatus;
 	status: string;
 	error?: string;
 	publicationPath: string;
 	createdAt: string;
 	updatedAt: string;
-}
+};
 
 export interface DeploymentJob {
 	id: string;
 	deploymentId: string;
 	commit: string;
 	force: boolean;
-	status: string;
+	status: JobStatus;
 	log: string;
 	createdAt: string;
 	updatedAt: string;
 }
 
-export type ActivityJob = Omit<DeploymentJob, 'log' | 'status'> & {
-	status: JobStatus;
+export type ActivityJob = Omit<DeploymentJob, 'log'> & {
 	projectId: string;
 	projectName: string;
 	deploymentName: string;
@@ -109,8 +110,8 @@ const deployment = (value: unknown): value is Deployment =>
 	text(value.updatedAt) &&
 	(value.targetName === undefined || text(value.targetName)) &&
 	(value.liveCommit === undefined || text(value.liveCommit)) &&
-	(value.latestJobId === undefined || text(value.latestJobId)) &&
-	(value.latestJobStatus === undefined || isJobStatus(value.latestJobStatus)) &&
+	((value.latestJobId === undefined && value.latestJobStatus === undefined) ||
+		(text(value.latestJobId) && value.latestJobId !== '' && isJobStatus(value.latestJobStatus))) &&
 	(value.error === undefined || text(value.error));
 const jobSummary = (value: unknown): value is Omit<DeploymentJob, 'log'> =>
 	object(value) &&
@@ -118,7 +119,7 @@ const jobSummary = (value: unknown): value is Omit<DeploymentJob, 'log'> =>
 	text(value.deploymentId) &&
 	text(value.commit) &&
 	bool(value.force) &&
-	text(value.status) &&
+	isJobStatus(value.status) &&
 	text(value.createdAt) &&
 	text(value.updatedAt);
 const job = (value: unknown): value is DeploymentJob =>
@@ -133,7 +134,6 @@ const activityPage = (value: unknown): value is ActivityPage =>
 			text(entry.projectId) &&
 			text(entry.projectName) &&
 			text(entry.deploymentName) &&
-			isJobStatus(entry.status) &&
 			jobSummary(entry)
 	) &&
 	(value.nextCursor === undefined || text(value.nextCursor));

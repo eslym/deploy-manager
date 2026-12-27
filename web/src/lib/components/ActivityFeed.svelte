@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { FileText } from '@lucide/svelte';
-	import { jobLabel, jobFailed } from '#lib/job-presentation.js';
+	import { jobFailed } from '#lib/job-presentation.js';
 	import { sdk, serverErrorCode } from '#lib/sdk/index.js';
 	import {
 		isJobStatus,
@@ -30,11 +30,14 @@
 	let log = $state<string>();
 	let logError = $state('');
 	let detail: AbortController | undefined;
+	let logRefreshQueued = false;
 	let feed: AbortController | undefined;
 	let dirty = false;
 
 	function closeLog() {
 		detail?.abort();
+		detail = undefined;
+		logRefreshQueued = false;
 		selectedId = undefined;
 		log = undefined;
 		logError = '';
@@ -42,7 +45,10 @@
 
 	async function inspect(id: string) {
 		if (selectedId !== id) closeLog();
-		else detail?.abort();
+		else if (detail) {
+			logRefreshQueued = true;
+			return;
+		}
 		selectedId = id;
 		logError = '';
 		detail = new AbortController();
@@ -57,6 +63,14 @@
 					serverErrorCode(error) === 'job.not_found'
 						? 'This job is no longer available.'
 						: 'Could not load the job log.';
+			}
+		} finally {
+			if (!signal.aborted) {
+				detail = undefined;
+				if (logRefreshQueued) {
+					logRefreshQueued = false;
+					void inspect(id);
+				}
 			}
 		}
 	}
@@ -155,7 +169,7 @@
 			stopProjects?.();
 			stopEvents();
 			feed?.abort();
-			detail?.abort();
+			closeLog();
 		};
 	});
 </script>
@@ -241,7 +255,9 @@
 					{:else}
 						<code>{job.commit}</code>
 					{/if}
-					<span data-result={job.status} class={{ failed: jobFailed(job) }}>{jobLabel(job)}</span>
+					<span data-result={job.status} class={{ failed: jobFailed(job.status) }}
+						>{results[job.status]}</span
+					>
 					<button
 						aria-expanded={selectedId === job.id}
 						onclick={() => (selectedId === job.id ? closeLog() : inspect(job.id))}

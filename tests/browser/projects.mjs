@@ -281,6 +281,15 @@ async function assertActivity(page, projectId, deploymentId, job) {
   await page.setViewportSize({ width: 1280, height: 900 });
   // Simulate a burst of newer jobs on the next real live invalidation.
   const cursor = "1:" + "a".repeat(32);
+  const detail = `**/api/activity/${job.id}`;
+  let releaseDetail;
+  const held = new Promise(resolve => { releaseDetail = resolve; });
+  let detailReads = 0;
+  await page.route(detail, async route => {
+    detailReads++;
+    await held;
+    await route.continue();
+  });
   let attempts = 0;
   await page.route(feed, async route => {
     const params = new URL(route.request().url()).searchParams;
@@ -310,10 +319,17 @@ async function assertActivity(page, projectId, deploymentId, job) {
     throw new Error("Selected log was presented as a matching first-page job");
   await page.getByRole("main").locator("pre").waitFor();
   if (await page.getByRole("main").locator("pre").textContent() !== job.log) throw new Error("Live refresh lost the selected log");
-  await button("Hide log").press("Enter");
+  await waitFor(() => detailReads > 0, "displaced log refresh");
   await button("Load more").click();
   await button("Retry").click();
   await site.waitFor();
+  await list.locator("pre").waitFor();
+  if (detailReads !== 1) throw new Error("Activity restarted a pending log request");
+  const updated = page.waitForResponse(response => response.url().endsWith(`/api/activity/${job.id}`));
+  releaseDetail();
+  if (!(await updated).ok()) throw new Error("Pending log refresh did not finish");
+  await page.unroute(detail);
+  await button("Hide log").press("Enter");
   // A live invalidation can re-read both pages after Retry succeeds.
   const destinations = await list.getByRole("link", { name: /^(Newer site \d+|SSH published site)$/ }).allTextContents();
   if (attempts < 2 || new Set(destinations).size !== 26 || await list.getByRole("listitem").count() !== 26)
@@ -1935,12 +1951,14 @@ try {
   await productionRow.getByText("Live", { exact: true }).waitFor();
   const tagDetails = tagRow.locator("details").filter({ hasText: "Latest job" });
   const productionDetails = productionRow.locator("details").filter({ hasText: "Latest job" });
-  if (await tagDetails.evaluate(node => node.open) || await productionDetails.evaluate(node => node.open))
-    throw new Error("Latest jobs were expanded before selection");
+  async function assertDisclosure(tagOpen) {
+    if (await tagDetails.evaluate(node => node.open) !== tagOpen || await productionDetails.evaluate(node => node.open))
+      throw new Error(`Expected tag disclosure ${tagOpen ? "open" : "closed"} and production closed`);
+  }
+  await assertDisclosure(false);
   await tagRow.getByText("Latest job", { exact: true }).press("Enter");
   await tagRow.getByText(/succeeded/i).waitFor();
-  if (!await tagDetails.evaluate(node => node.open) || await productionDetails.evaluate(node => node.open))
-    throw new Error("Latest job disclosure was not independent");
+  await assertDisclosure(true);
   const tagLog = await tagDetails.getByRole("link", { name: "View log" }).getAttribute("href");
   if (tagLog !== `/dashboard/projects/${id}/deployments/${tagDeployment.id}?job=${hardJob}`)
     throw new Error("Tag summary linked to a different deployment attempt");

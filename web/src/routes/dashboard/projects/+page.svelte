@@ -8,8 +8,8 @@
 	import { tick } from 'svelte';
 	import { modalAttachment } from '#lib/modal.js';
 	import { FolderGit2, LayoutGrid, List, Plus, Search } from '@lucide/svelte';
-	import type { Deployment } from '#lib/sdk/deployments.js';
-	import { jobFailed, jobHref, jobLabel, shortCommit } from '#lib/job-presentation.js';
+	import { jobResults, type Deployment } from '#lib/sdk/deployments.js';
+	import { jobFailed, jobHref, shortCommit } from '#lib/job-presentation.js';
 	type Project = {
 		id: string;
 		name: string;
@@ -89,7 +89,7 @@
 
 	function failed(item: Deployment) {
 		return (
-			(item.latestJobStatus && jobFailed({ status: item.latestJobStatus })) ||
+			jobFailed(item.latestJobStatus) ||
 			['failed', 'deletion_failed', 'recovery_required'].includes(item.status)
 		);
 	}
@@ -464,13 +464,10 @@
 														></span
 													>{:else}<span>No live release</span>{/if}
 												{#if item.latestJobStatus}
-													{@const result = { status: item.latestJobStatus }}
-													<span class={{ failed: jobFailed(result) }}
-														>Latest: {jobLabel(result)}</span
+													<span class={{ failed: jobFailed(item.latestJobStatus) }}
+														>Latest: {jobResults[item.latestJobStatus]}</span
 													>
-													{#if item.latestJobId}
-														<a href={jobHref(project.id, item.id, item.latestJobId)}>View log</a>
-													{/if}
+													<a href={jobHref(project.id, item.id, item.latestJobId)}>View log</a>
 												{:else}
 													<span>Latest: No retained job</span>
 												{/if}

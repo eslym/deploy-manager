@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { modalAttachment, showDialog } from '#lib/modal.js';
 	import { BrowserSDKError, sdk } from '#lib/sdk/index.js';
-	import type { Deployment, DeploymentJob as Job } from '#lib/sdk/deployments.js';
+	import { jobResults, type Deployment, type DeploymentJob as Job } from '#lib/sdk/deployments.js';
 	import { isValidPublicationFolder, publicationFolderPreview } from '#lib/publication-folder.js';
 	import { PublicationStatusUnavailableError } from '#lib/publication-status.js';
 	import { afterNavigate, goto, replaceState } from '$app/navigation';
-	import { jobFailed, jobHref, jobLabel, shortCommit } from '#lib/job-presentation.js';
+	import { jobFailed, jobHref, jobInterrupted, shortCommit } from '#lib/job-presentation.js';
 	import { page } from '$app/state';
 	import { onDestroy, tick } from 'svelte';
 	import RollbackHistory from '#lib/components/RollbackHistory.svelte';
@@ -607,9 +607,9 @@
 									'pill',
 									{
 										good: latest.status === 'succeeded',
-										failed: jobFailed(latest)
+										failed: jobFailed(latest.status)
 									}
-								]}>{jobLabel(latest)}</span
+								]}>{jobResults[latest.status]}</span
 							>
 						{/if}
 					</div>
@@ -623,6 +623,7 @@
 								latest.createdAt
 							).toLocaleString()}
 						</p>
+						{#if jobInterrupted(latest)}<p>This job was interrupted.</p>{/if}
 						{#if latest.commit}<code>Commit: {latest.commit}</code>{/if}
 						{#if openLog !== latest.id}
 							<a href={jobHref(item.projectId, item.id, latest.id)}>View log</a>
@@ -804,11 +805,11 @@
 					<ul class="records">
 						{#each jobs as job (job.id)}
 							{@const expanded = openLog === job.id}
-							{@const failed = jobFailed(job)}
+							{@const failed = jobFailed(job.status)}
 							<li>
 								<div class="record">
 									<span class={['pill', { good: job.status === 'succeeded', failed }]}
-										>{jobLabel(job)}</span
+										>{jobResults[job.status]}</span
 									>
 									<strong>{job.force ? 'Hard re-deploy' : 'Deployment'}</strong>
 									<span class="commit muted">
@@ -832,7 +833,9 @@
 								{#if failed}
 									<p class="danger">
 										This attempt left live files unchanged.
-										{#if /ancestor|ancestry/i.test(job.log)}
+										{#if jobInterrupted(job)}
+											This job was interrupted.
+										{:else if /ancestor|ancestry/i.test(job.log)}
 											Refresh branch history and choose an ancestor of the latest branch tip.
 										{:else if /LFS/i.test(job.log)}
 											Check that the required Git LFS files are available and the endpoint is

@@ -1,15 +1,11 @@
-import { isJobStatus, jobResults } from '#lib/sdk/deployments.js';
+import type { DeploymentJob, JobStatus } from '#lib/sdk/deployments.js';
 
-type JobResult = { status: string; log?: string };
-
-export function jobLabel({ status, log }: JobResult) {
-	if (status === 'interrupted' || (status === 'failed' && /interrupted/i.test(log ?? '')))
-		return 'Interrupted';
-	return isJobStatus(status) ? jobResults[status] : status;
+export function jobFailed(status: JobStatus | undefined) {
+	return status === 'failed';
 }
 
-export function jobFailed({ status }: JobResult) {
-	return status === 'failed' || status === 'interrupted';
+export function jobInterrupted(job: DeploymentJob) {
+	return jobFailed(job.status) && /interrupted/i.test(job.log);
 }
 
 export function shortCommit(commit: string) {
