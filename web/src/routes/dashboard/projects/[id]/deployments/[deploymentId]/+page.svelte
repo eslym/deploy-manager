@@ -4,7 +4,8 @@
 	import type { Deployment, DeploymentJob as Job } from '#lib/sdk/deployments.js';
 	import { isValidPublicationFolder, publicationFolderPreview } from '#lib/publication-folder.js';
 	import { PublicationStatusUnavailableError } from '#lib/publication-status.js';
-	import { afterNavigate, goto } from '$app/navigation';
+	import { afterNavigate, goto, replaceState } from '$app/navigation';
+	import { jobFailed, jobHref, jobLabel, shortCommit } from '#lib/job-presentation.js';
 	import { page } from '$app/state';
 	import { onDestroy, tick } from 'svelte';
 	import RollbackHistory from '#lib/components/RollbackHistory.svelte';
@@ -87,18 +88,19 @@
 	let refreshController: AbortController | undefined;
 	let target = $derived(targetInput(refs, targetSelection, commit));
 	let changed = $derived(item && target && targetKey(item) !== targetKey(target));
-	const jobStatus = (job: Job) =>
-		job.status === 'failed' && job.log.toLowerCase().includes('interrupted')
-			? 'Interrupted'
-			: ({
-					succeeded: 'Succeeded',
-					noop: 'No changes',
-					failed: 'Failed',
-					superseded: 'Superseded',
-					interrupted: 'Interrupted',
-					queued: 'Queued',
-					running: 'Running'
-				}[job.status] ?? job.status);
+
+	function toggleLog(id: string | null) {
+		openLog = id;
+		const url = new URL(page.url.href);
+		if (id) url.searchParams.set('job', id);
+		else url.searchParams.delete('job');
+		replaceState(url, page.state);
+	}
+
+	function revealLog(element: HTMLElement) {
+		const frame = requestAnimationFrame(() => element.scrollIntoView({ block: 'center' }));
+		return () => cancelAnimationFrame(frame);
+	}
 
 	async function listDeployments() {
 		try {
@@ -332,7 +334,8 @@
 	let resourceDisposers: Array<() => void> = [];
 	let scopedDisposers: Array<() => void> = [];
 	afterNavigate(({ from, to }) => {
-		if (from?.url.pathname === to?.url.pathname && from?.url.hash !== to?.url.hash) return;
+		openLog = page.url.searchParams.get('job');
+		if (from?.url.pathname === to?.url.pathname) return;
 		const id = projectId;
 		const deployment = deploymentId;
 		const version = ++viewVersion;
@@ -347,7 +350,6 @@
 		refs = [];
 		refsLoaded = false;
 		jobs = null;
-		openLog = null;
 		historyStatus = 'loading';
 		missing = false;
 		loading = true;
@@ -605,9 +607,9 @@
 									'pill',
 									{
 										good: latest.status === 'succeeded',
-										failed: ['failed', 'interrupted'].includes(latest.status)
+										failed: jobFailed(latest)
 									}
-								]}>{jobStatus(latest)}</span
+								]}>{jobLabel(latest)}</span
 							>
 						{/if}
 					</div>
@@ -622,6 +624,9 @@
 							).toLocaleString()}
 						</p>
 						{#if latest.commit}<code>Commit: {latest.commit}</code>{/if}
+						{#if openLog !== latest.id}
+							<a href={jobHref(item.projectId, item.id, latest.id)}>View log</a>
+						{/if}
 						{#if latest.status === 'noop'}<p>The commit was already live. No files changed.</p>{/if}
 					{:else}
 						<p>{jobs ? 'No attempts yet.' : 'Loading latest attempt…'}</p>
@@ -789,21 +794,27 @@
 						Could not load deployment history. {historyError}
 					</p>
 				{/if}
+				{#if historyStatus === 'loaded' && openLog && !jobs?.some((job) => job.id === openLog)}
+					<p role="status" {@attach revealLog}>
+						This job is no longer available. <button onclick={() => toggleLog(null)}>Dismiss</button
+						>
+					</p>
+				{/if}
 				{#if jobs?.length}
 					<ul class="records">
 						{#each jobs as job (job.id)}
 							{@const expanded = openLog === job.id}
-							{@const failed = ['failed', 'interrupted'].includes(job.status)}
+							{@const failed = jobFailed(job)}
 							<li>
 								<div class="record">
 									<span class={['pill', { good: job.status === 'succeeded', failed }]}
-										>{jobStatus(job)}</span
+										>{jobLabel(job)}</span
 									>
 									<strong>{job.force ? 'Hard re-deploy' : 'Deployment'}</strong>
 									<span class="commit muted">
 										<GitCommitHorizontal size={16} />
 										{#if job.commit}
-											<code title={job.commit}>{job.commit.slice(0, 8)}</code>
+											<code title={job.commit}>{shortCommit(job.commit)}</code>
 										{:else}
 											No commit recorded
 										{/if}
@@ -814,7 +825,7 @@
 									<button
 										class="action"
 										aria-expanded={expanded}
-										onclick={() => (openLog = expanded ? null : job.id)}
+										onclick={() => toggleLog(expanded ? null : job.id)}
 										><FileText size={15} />{expanded ? 'Hide log' : 'View log'}</button
 									>
 								</div>
@@ -832,7 +843,7 @@
 									</p>
 								{/if}
 								{#if expanded}
-									<div class="log">
+									<div class="log" {@attach revealLog}>
 										<h3 class="font-bold">Job log</h3>
 										{#if job.commit}<p>Commit: <code>{job.commit}</code></p>{/if}
 										<p class="muted">Updated {new Date(job.updatedAt).toLocaleString()}</p>

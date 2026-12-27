@@ -20,7 +20,7 @@ export type DeploymentOutcomeCode =
 export const jobResults = {
 	succeeded: 'Succeeded',
 	failed: 'Failed',
-	noop: 'No change',
+	noop: 'No changes',
 	superseded: 'Superseded',
 	running: 'Running',
 	queued: 'Queued'
@@ -38,6 +38,7 @@ export interface Deployment {
 	targetName?: string;
 	automationPaused: boolean;
 	liveCommit?: string;
+	latestJobId?: string;
 	latestJobStatus?: JobStatus;
 	status: string;
 	error?: string;
@@ -108,6 +109,7 @@ const deployment = (value: unknown): value is Deployment =>
 	text(value.updatedAt) &&
 	(value.targetName === undefined || text(value.targetName)) &&
 	(value.liveCommit === undefined || text(value.liveCommit)) &&
+	(value.latestJobId === undefined || text(value.latestJobId)) &&
 	(value.latestJobStatus === undefined || isJobStatus(value.latestJobStatus)) &&
 	(value.error === undefined || text(value.error));
 const jobSummary = (value: unknown): value is Omit<DeploymentJob, 'log'> =>

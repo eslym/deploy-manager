@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { FileText } from '@lucide/svelte';
+	import { jobLabel, jobFailed } from '#lib/job-presentation.js';
 	import { sdk, serverErrorCode } from '#lib/sdk/index.js';
 	import {
 		isJobStatus,
@@ -24,10 +25,8 @@
 	let loading = $state(false);
 	let failure = $state('');
 	let retryMore = $state(false);
-	let selected = $state.raw<ActivityJob>();
-	let visible = $derived(
-		selected && !jobs.some((job) => job.id === selected?.id) ? [...jobs, selected] : jobs
-	);
+	let selectedId = $state<string>();
+	let selected = $derived(jobs.find((job) => job.id === selectedId));
 	let log = $state<string>();
 	let logError = $state('');
 	let detail: AbortController | undefined;
@@ -36,20 +35,20 @@
 
 	function closeLog() {
 		detail?.abort();
-		selected = undefined;
+		selectedId = undefined;
 		log = undefined;
 		logError = '';
 	}
 
-	async function inspect(job: ActivityJob) {
-		if (selected?.id !== job.id) closeLog();
+	async function inspect(id: string) {
+		if (selectedId !== id) closeLog();
 		else detail?.abort();
-		selected = job;
+		selectedId = id;
 		logError = '';
 		detail = new AbortController();
 		const { signal } = detail;
 		try {
-			const response = await sdk.activity.log(job.id, signal);
+			const response = await sdk.activity.log(id, signal);
 			if (!signal.aborted) log = response.data.log;
 		} catch (error) {
 			if (!signal.aborted) {
@@ -86,15 +85,15 @@
 				next = data.nextCursor;
 				if (!next) break;
 			}
-			if (selected) {
-				const current = rows.find((job) => job.id === selected?.id);
+			if (selectedId) {
+				const current = rows.find((job) => job.id === selectedId);
 				// Only the detail endpoint can distinguish displacement from expiry.
 				if (
 					!current ||
-					current.updatedAt !== selected.updatedAt ||
-					current.status !== selected.status
+					current.updatedAt !== selected?.updatedAt ||
+					current.status !== selected?.status
 				) {
-					void inspect(current ?? selected);
+					void inspect(selectedId);
 				}
 			}
 			jobs = rows;
@@ -204,9 +203,19 @@
 		{failure} <button disabled={loading} onclick={() => load(retryMore)}>Retry</button>
 	</p>
 {/if}
-{#if visible.length}
+{#snippet jobLog(id: string)}
+	{#if logError}
+		<p role="alert">{logError} <button onclick={() => inspect(id)}>Retry</button></p>
+	{:else if log === undefined}
+		<p role="status">Loading log…</p>
+	{:else}
+		<pre>{log || 'No log output yet.'}</pre>
+	{/if}
+{/snippet}
+
+{#if jobs.length}
 	<ol aria-label="Activity">
-		{#each visible as job (job.id)}
+		{#each jobs as job (job.id)}
 			<li>
 				<div class="row">
 					<div>
@@ -232,24 +241,18 @@
 					{:else}
 						<code>{job.commit}</code>
 					{/if}
-					<span data-result={job.status}>{results[job.status] ?? job.status}</span>
+					<span data-result={job.status} class={{ failed: jobFailed(job) }}>{jobLabel(job)}</span>
 					<button
-						aria-expanded={selected?.id === job.id}
-						onclick={() => (selected?.id === job.id ? closeLog() : inspect(job))}
+						aria-expanded={selectedId === job.id}
+						onclick={() => (selectedId === job.id ? closeLog() : inspect(job.id))}
 					>
-						<FileText size={16} aria-hidden="true" />{selected?.id === job.id
+						<FileText size={16} aria-hidden="true" />{selectedId === job.id
 							? 'Hide log'
 							: 'View log'}
 					</button>
 				</div>
-				{#if selected?.id === job.id}
-					{#if logError}
-						<p role="alert">{logError} <button onclick={() => inspect(job)}>Retry</button></p>
-					{:else if log === undefined}
-						<p role="status">Loading log…</p>
-					{:else}
-						<pre>{log || 'No log output yet.'}</pre>
-					{/if}
+				{#if selectedId === job.id}
+					{@render jobLog(job.id)}
 				{/if}
 			</li>
 		{/each}
@@ -267,6 +270,15 @@
 				? 'No matching jobs.'
 				: 'No jobs yet.'}
 	</p>
+{/if}
+{#if selectedId && !selected}
+	<section aria-label="Selected job log">
+		<div class="filters">
+			<strong>Selected job log</strong>
+			<button onclick={closeLog}><FileText size={16} aria-hidden="true" />Hide log</button>
+		</div>
+		{@render jobLog(selectedId)}
+	</section>
 {/if}
 
 <style>
@@ -342,7 +354,7 @@
 		background: var(--soft);
 		color: var(--ok);
 	}
-	[data-result='failed'],
+	.failed,
 	[role='alert'] {
 		background: var(--rose);
 		color: var(--err);

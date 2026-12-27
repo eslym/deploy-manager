@@ -46,7 +46,16 @@ export async function checkBrand(page) {
   }
 }
 
+export async function checkFaviconLinks(page) {
+  const icons = await page.locator('head link[rel~="icon"]').evaluateAll(links =>
+    links.map(link => link.href));
+  for (const path of ["/favicon.ico", "/favicon.svg"]) {
+    if (!icons.includes(new URL(path, page.url()).href)) throw new Error(`Missing favicon link: ${path}`);
+  }
+}
+
 export async function checkFavicons(page) {
+  await checkFaviconLinks(page);
   const response = await page.request.get(new URL("/favicon.ico", page.url()).href);
   if (!response.ok()) throw new Error(`ICO returned ${response.status()}`);
   await page.evaluate(async bytes => {

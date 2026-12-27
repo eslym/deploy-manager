@@ -2,9 +2,10 @@
 	import { onDestroy } from 'svelte';
 	import { sdk } from '#lib/sdk/index.js';
 	import type { DeploymentJob } from '#lib/sdk/deployments.js';
+	import { jobHref, jobLabel, shortCommit } from '#lib/job-presentation.js';
 
-	let { deploymentId }: { deploymentId: string } = $props();
-	let latest = $state.raw<Pick<DeploymentJob, 'status' | 'commit'> | null>();
+	let { projectId, deploymentId }: { projectId: string; deploymentId: string } = $props();
+	let latest = $state.raw<DeploymentJob | null>();
 	let failed = $state(false);
 	let unsubscribe: (() => void) | undefined;
 
@@ -20,8 +21,7 @@
 			read: () => sdk.deployments.jobs(deploymentId).then((result) => result.data),
 			onValue: (jobs, cause) => {
 				failed = !!cause;
-				const job = jobs?.[0];
-				latest = job ? { status: job.status, commit: job.commit } : null;
+				latest = jobs?.[0] ?? null;
 			}
 		});
 	}
@@ -39,18 +39,19 @@
 		{:else if latest === null}
 			No jobs found.
 		{:else}
+			<p>Job status: {jobLabel(latest)}</p>
 			<p>
-				Job status: {latest.status
-					.replaceAll('_', ' ')
-					.replace(/^./, (letter) => letter.toUpperCase())}
+				Job commit: <code title={latest.commit}>{shortCommit(latest.commit) || 'Not resolved'}</code
+				>
 			</p>
-			<p>Job commit: <code>{latest.commit || 'Not resolved'}</code></p>
+			<a href={jobHref(projectId, deploymentId, latest.id)}>View log</a>
 		{/if}
 	</div>
 </details>
 
 <style>
 	summary,
+	a,
 	button {
 		width: fit-content;
 		color: var(--accent);

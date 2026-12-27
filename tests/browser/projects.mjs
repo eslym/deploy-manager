@@ -8,6 +8,20 @@ import { tmpdir } from "node:os";
 import { chromium } from "playwright";
 import { assertFitsViewport } from "./viewport.mjs";
 
+async function assertDialogDescription(dialog, guidance) {
+  const page = dialog.page();
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { nodes } = await session.send("Accessibility.getFullAXTree");
+    const title = await dialog.getByRole("heading").innerText();
+    const accessible = nodes.find(node => node.role?.value === "dialog" && node.name?.value === title.replace(/\s+/g, " ").trim());
+    if (!guidance.test(accessible?.description?.value ?? ""))
+      throw new Error(`Missing accessible guidance for ${title}`);
+  } finally {
+    await session.detach();
+  }
+}
+
 async function withMobileDark(page, check) {
   const viewport = page.viewportSize();
   const previous = await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme);
@@ -187,13 +201,14 @@ async function assertDashboardAlignment(context) {
         const content = await main.boundingBox();
         const start = await (leading ?? heading).boundingBox();
         const inset = start.y - shell.y - shell.height;
-        if (!baselines.has(width)) baselines.set(width, { inset, width: content.width });
         const baseline = baselines.get(width);
         if (Math.abs(content.x - shell.x) > 1 || Math.abs(start.x - shell.x) > 1 ||
-            Math.abs(content.width - baseline.width) > 1 || Math.abs(inset - baseline.inset) > 3 ||
+            inset < 0 || content.x < 0 || content.x + content.width > width + 1 ||
+            (baseline && (Math.abs(content.width - baseline.width) > 1 || Math.abs(inset - baseline.inset) > 3)) ||
             await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme) !== theme) {
           throw new Error(`${name} (${width}, ${theme}): ${JSON.stringify({ shell, content, start, baseline })}`);
         }
+        if (!baseline) baselines.set(width, { inset, width: content.width });
       }
     }
   }
@@ -268,7 +283,10 @@ async function assertActivity(page, projectId, deploymentId, job) {
   const cursor = "1:" + "a".repeat(32);
   let attempts = 0;
   await page.route(feed, async route => {
-    const after = new URL(route.request().url()).searchParams.get("cursor");
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("project") !== projectId || params.get("result") !== "succeeded")
+      throw new Error("Activity refresh requested unfiltered jobs");
+    const after = params.get("cursor");
     if (after && after !== cursor) throw new Error("Unexpected activity cursor");
     if (after && !attempts++) return route.fulfill({ status: 500 });
     const response = await route.fetch({ url: route.request().url().split("&cursor=")[0] });
@@ -286,17 +304,24 @@ async function assertActivity(page, projectId, deploymentId, job) {
   })).status, deploymentId);
   if (accepted !== 202) throw new Error(`activity deployment rejected (${accepted})`);
   await button("Load more").waitFor();
+  if (await project.inputValue() !== projectId || await result.inputValue() !== "succeeded")
+    throw new Error("Live refresh lost activity filters");
+  if (await list.getByRole("listitem").count() !== 25 || await site.count())
+    throw new Error("Selected log was presented as a matching first-page job");
   await page.getByRole("main").locator("pre").waitFor();
   if (await page.getByRole("main").locator("pre").textContent() !== job.log) throw new Error("Live refresh lost the selected log");
   await button("Hide log").press("Enter");
   await button("Load more").click();
   await button("Retry").click();
   await site.waitFor();
-  if (attempts !== 2 || await list.getByRole("listitem").count() !== 26) throw new Error("Retry did not append the failed page");
+  // A live invalidation can re-read both pages after Retry succeeds.
+  const destinations = await list.getByRole("link", { name: /^(Newer site \d+|SSH published site)$/ }).allTextContents();
+  if (attempts < 2 || new Set(destinations).size !== 26 || await list.getByRole("listitem").count() !== 26)
+    throw new Error(`Retry did not restore both activity pages (${attempts} cursor reads, ${destinations.length} destinations)`);
   await page.unroute(feed);
   await result.selectOption("noop");
   await site.waitFor();
-  if (await project.inputValue() !== projectId || await result.inputValue() !== "noop") throw new Error("live activity lost filters");
+  await list.getByText("No changes", { exact: true }).waitFor();
   await site.press("Enter");
   await page.waitForURL(`**/dashboard/projects/${projectId}/deployments/${deploymentId}`);
 }
@@ -585,7 +610,7 @@ async function assertPostApprovalCreateFailure(page, origin, hostChanges = false
       const verification = page.getByRole("dialog", { name: "Verify this SSH host" });
       for (const value of [host, "2222", fingerprint]) await verification.getByText(value, { exact: true }).waitFor();
       await assertFitsViewport(page, "SSH verification", verification);
-      if (!await verification.getAttribute("aria-describedby")) throw new Error("SSH verification lacks independent verification guidance");
+      await assertDialogDescription(verification, /fingerprint.*independent, trusted source/i);
       await page.getByRole("dialog").getByRole("button", { name: /Approve/ }).click();
       if (hostChanges) {
         await page.getByRole("dialog").getByText("SHA256:changed-after-approval", { exact: true }).waitFor();
@@ -1723,9 +1748,13 @@ try {
   await unchangedOverview.goto(`https://${appListen}/dashboard/projects`);
   for (const name of ["Grid view", "List view"]) {
     await unchangedOverview.getByRole("button", { name }).click();
-    await unchangedOverview.getByText("Latest: No change", { exact: true }).first().waitFor();
+    await unchangedOverview.getByText("Latest: No changes", { exact: true }).first().waitFor();
     await unchangedOverview.getByText(mainCommit.slice(0, 7), { exact: true }).first().waitFor();
   }
+  const lastJob = await page.evaluate(async id => (await (await fetch(`/api/deployments/${id}/jobs`)).json()).data[0], deploymentID);
+  await unchangedOverview.getByRole("link", { name: "View log", exact: true }).click();
+  await unchangedOverview.waitForURL(`**/dashboard/projects/${id}/deployments/${deploymentID}?job=${lastJob.id}`);
+  await unchangedOverview.locator("pre").filter({ hasText: lastJob.log }).waitFor();
   await unchangedOverview.close();
 
   await productionCard.getByText("Automatic deployment enabled", { exact: true }).waitFor();
@@ -1860,10 +1889,12 @@ try {
   const tagIdentity = (await stat(tagPath)).ino;
   const hardRedeployResponse = page.waitForResponse(response => response.url().endsWith(`/api/deployments/${tagDeployment.id}/hard-redeploy`));
   await confirmPublication(page, tagPath, /(?=.*tag)(?=.*unchanged)/is, "Hard re-deploy");
-  if ((await hardRedeployResponse).status() !== 202) throw new Error("dashboard Hard re-deploy was not queued");
+  const hardRedeploy = await hardRedeployResponse;
+  if (hardRedeploy.status() !== 202) throw new Error("dashboard Hard re-deploy was not queued");
+  const hardJob = (await hardRedeploy.json()).data.jobId;
   await waitFor(async () => {
     const jobs = await page.evaluate(async id => (await (await fetch(`/api/deployments/${id}/jobs`)).json()).data, tagDeployment.id);
-    return jobs[0]?.status === "succeeded" && (await stat(tagPath)).ino !== tagIdentity;
+    return jobs[0]?.id === hardJob && jobs[0].status === "succeeded" && (await stat(tagPath)).ino !== tagIdentity;
   }, "dashboard Hard re-deploy to recreate the tag publication");
 
   milestone("search mixed project destinations in grid and list views");
@@ -1902,9 +1933,17 @@ try {
   const tagRow = page.getByRole("listitem").filter({ has: tagLink });
   await tagRow.getByText("Live", { exact: true }).waitFor();
   await productionRow.getByText("Live", { exact: true }).waitFor();
+  const tagDetails = tagRow.locator("details").filter({ hasText: "Latest job" });
+  const productionDetails = productionRow.locator("details").filter({ hasText: "Latest job" });
+  if (await tagDetails.evaluate(node => node.open) || await productionDetails.evaluate(node => node.open))
+    throw new Error("Latest jobs were expanded before selection");
   await tagRow.getByText("Latest job", { exact: true }).press("Enter");
   await tagRow.getByText(/succeeded/i).waitFor();
-  if (await productionRow.getByText(/succeeded/i).isVisible()) throw new Error("opening the tag job also expanded the production job");
+  if (!await tagDetails.evaluate(node => node.open) || await productionDetails.evaluate(node => node.open))
+    throw new Error("Latest job disclosure was not independent");
+  const tagLog = await tagDetails.getByRole("link", { name: "View log" }).getAttribute("href");
+  if (tagLog !== `/dashboard/projects/${id}/deployments/${tagDeployment.id}?job=${hardJob}`)
+    throw new Error("Tag summary linked to a different deployment attempt");
   for (const [row, link, destination, path, target, commit] of [
     [productionRow, productionLink, deploymentID, publishedPath, "main", mainCommit],
     [tagRow, tagLink, tagDeployment.id, tagPath, "v1.0", featureCommit]
@@ -1916,34 +1955,42 @@ try {
     }
   }
   milestone("project history across deployment destinations");
-  for (const theme of ["dark", "light"]) {
-    if (theme === "light") await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
-    for (const width of [1280, 360]) {
-      await page.setViewportSize({ width, height: 800 });
-      if (await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme) !== theme)
-        throw new Error(`Wrong History theme at ${width}px`);
-      await checkPopulatedHistory();
+  async function checkHistoryLayout(label) {
+    for (const theme of ["dark", "light"]) {
+      if (theme === "light") await page.getByRole("button", { name: "Switch to light theme" }).press("Enter");
+      for (const width of [1280, 360]) {
+        await page.setViewportSize({ width, height: 800 });
+        if (await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme) !== theme)
+          throw new Error(`Wrong History theme at ${width}px`);
+        await assertFitsViewport(page, label);
+      }
     }
+    await page.setViewportSize({ width: 1280, height: 900 });
   }
-  await page.setViewportSize({ width: 1280, height: 900 });
+  await checkPopulatedHistory();
   async function checkPopulatedHistory() {
     await page.route("**/api/activity?*", route => route.fulfill({ status: 503, body: "PRIVATE_HISTORY_ERROR" }), { times: 1 });
     await projectSection(page, "History");
     const retryHistory = page.getByRole("button", { name: "Retry", exact: true });
     await retryHistory.waitFor();
-    await assertFitsViewport(page, "History failure");
+    await checkHistoryLayout("History failure");
     if ((await page.getByRole("main").innerText()).includes("PRIVATE_HISTORY_ERROR")) throw new Error("History disclosed a server error");
+    await page.getByRole("button", { name: "Switch to dark theme" }).press("Enter");
     await retryHistory.press("Enter");
     const projectHistory = page.getByRole("list", { name: "Activity" });
     for (const [name, destination, commit] of [["Tag release", tagDeployment.id, featureCommit], ["Production site", deploymentID, mainCommit]]) {
       const link = projectHistory.getByRole("link", { name }).first();
       if (await link.getAttribute("href") !== `/dashboard/projects/${id}/deployments/${destination}`) throw new Error(`History lost the destination for ${name}`);
       const entry = await projectHistory.getByRole("listitem").filter({ hasText: name }).first().innerText();
-      if (!entry.includes("Job commit:") || !entry.includes(`Live commit: ${commit}`)) throw new Error(`History lost the job or live release for ${name}`);
+      if (!entry.includes(`Live commit: ${commit}`)) throw new Error(`History lost the live release for ${name}`);
     }
-    await projectHistory.getByRole("button", { name: "View log" }).first().press("Enter");
+    const historical = projectHistory.getByRole("listitem")
+      .filter({ hasText: "Production site" }).filter({ hasText: `Job commit: ${featureCommit}` }).first();
+    if (!(await historical.innerText()).includes(`Live commit: ${mainCommit}`))
+      throw new Error("History confused the attempted commit with the current release");
+    await historical.getByRole("button", { name: "View log" }).press("Enter");
     await projectHistory.locator("pre").waitFor();
-    await assertFitsViewport(page, "Project job log");
+    await checkHistoryLayout("Project job log");
     await projectHistory.getByRole("link", { name: "Production site" }).first().press("Enter");
     await page.waitForURL(`**/dashboard/projects/${id}/deployments/${deploymentID}`);
     await page.goBack();
@@ -2018,6 +2065,7 @@ try {
   await confirmPublication(page, publishedPath, /branch/i);
   await latestAttempt.getByText("Failed", { exact: true }).waitFor();
   await liveRelease.getByText(mainCommit).waitFor();
+  await overview.bringToFront();
   await destination.waitFor();
   await overview.getByText(new RegExp(mainCommit.slice(0, 7))).first().waitFor();
   await filter.selectOption({ label: "Live" });
@@ -2699,7 +2747,7 @@ try {
   const cacheConfirmation = cacheSection.getByRole("dialog", { name: "Confirm clearing repository storage" });
   if (await page.evaluate(() => document.activeElement?.id) !== "cache-recreate-confirm") throw new Error("cache confirmation did not move focus to its primary action");
   await assertModalDialog(cacheConfirmation);
-  if (!(await cacheConfirmation.evaluate(node => node.matches(":modal"))) || !(await cacheConfirmation.getAttribute("aria-describedby"))) throw new Error("cache confirmation is missing modal or description semantics");
+  await assertDialogDescription(cacheConfirmation, /no longer reachable.*server can no longer provide/i);
   if (!(await cacheConfirmation.locator('[role="alert"]').count())) throw new Error("cache warning is not announced to assistive technology");
   await cacheConfirmation.getByText("no longer reachable from a branch or tag").waitFor();
   await cacheConfirmation.getByText("server can no longer provide").waitFor();

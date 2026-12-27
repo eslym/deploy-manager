@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { copyFile, mkdtemp, rm, chmod, readFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { assertFitsViewport } from "./viewport.mjs";
-import { checkBrand, checkFavicons } from "./brand.mjs";
+import { checkBrand, checkFaviconLinks, checkFavicons } from "./brand.mjs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { request as httpsRequest } from "node:https";
@@ -35,8 +35,13 @@ function watchCredentialSecrets(page, ...secrets) {
 const credentialBounds = new Map();
 async function compareCredentialFields(field, width, title) {
   const box = await field.boundingBox();
-  if (!credentialBounds.has(width)) credentialBounds.set(width, box);
+  if (box.x < 0 || box.x + box.width > width + 1 || box.height <= 0 || box.width <= 0)
+    throw new Error(`${title} field does not fit at ${width}px`);
   const baseline = credentialBounds.get(width);
+  if (!baseline) {
+    credentialBounds.set(width, box);
+    return;
+  }
   if (["x", "width", "height"].some(key => Math.abs(box[key] - baseline[key]) > 1))
     throw new Error(`${title} field differs from other credential forms at ${width}px`);
 }
@@ -139,6 +144,10 @@ try {
   }
   await copyFile(resolve(builtBinary), executable);
   await chmod(executable, 0o700);
+  const manifest = JSON.parse(await readFile(join(root, "web/.svelte-kit/output/client/.vite/manifest.json"), "utf8"));
+  const opaque = Object.values(manifest).find(entry => entry.src?.includes("@serenity-kit/opaque/"));
+  if (!opaque?.isDynamicEntry) throw new Error("OPAQUE is missing from the lazy client entries");
+  const isOpaque = response => new URL(response.url()).pathname === `/${opaque.file}`;
 
   const listen = "127.0.0.1:18437";
   const setup = spawnSync(executable, ["setup", "--data", dir, "--listen", listen], { cwd: dir, encoding: "utf8" });
@@ -254,7 +263,7 @@ try {
     })}`);
   }
   await failedInitPage.getByLabel("Password").fill(testPassword);
-  const initChunk = failedInitPage.waitForResponse(response => response.headers()["content-type"]?.includes("javascript") && Number(response.headers()["content-length"]) > 300000);
+  const initChunk = failedInitPage.waitForResponse(isOpaque);
   await failedInitPage.getByRole("button", { name: "Create account" }).click();
   await initChunk;
   try {
@@ -348,12 +357,7 @@ try {
     if (message.type() === "error") pageErrors.push(redact(message.text(), grant));
   });
   page.on("response", response => {
-    if (
-      response.headers()["content-type"]?.includes("javascript") &&
-      Number(response.headers()["content-length"]) > 300000
-    ) {
-      pageCryptoLoads++;
-    }
+    if (isOpaque(response)) pageCryptoLoads++;
   });
   await page.addInitScript(() => {
     globalThis.__cspViolations = [];
@@ -417,13 +421,12 @@ try {
   await page.getByLabel("Password").waitFor({ state: "visible", timeout: 30000 });
   if (new URL(page.url()).hash) throw new Error("client navigation restored the setup grant in the URL");
   if (pageCryptoLoads !== 0) throw new Error("OPAQUE WASM bundle was loaded before registration began");
-  const largeBundlesBeforeSubmit = pageCryptoLoads;
   await page.getByLabel("Password").fill(testPassword);
   await page.getByRole("button", { name: "Create account" }).click();
   await page.getByText("Administrator account created. You can close this page.").waitFor({ timeout: 60000 });
   await assertSetupPrivate();
   await page.waitForTimeout(50);
-  if (pageCryptoLoads <= largeBundlesBeforeSubmit) throw new Error("OPAQUE bundle was not loaded when registration started");
+  if (!pageCryptoLoads) throw new Error("OPAQUE bundle was not loaded when registration started");
   if (JSON.stringify(finishRaceStatuses) !== JSON.stringify([200, 410])) throw new Error(`grant consumption race was not single-use: ${finishRaceStatuses}`);
   if (!registrationOutcomeCodes.includes("auth.registration_started") || !registrationOutcomeCodes.includes("auth.registration_completed")) throw new Error(`registration did not use authentication outcome envelopes: ${registrationOutcomeCodes}`);
   if (observedURLs.some(url => url.includes(grant))) throw new Error("registration grant leaked into a browser request URL");
@@ -507,7 +510,7 @@ try {
     if (request.method() === "POST") authBodies.push(request.postData() || "");
   });
   authPage.on("response", response => {
-    if (response.headers()["content-type"]?.includes("javascript") && Number(response.headers()["content-length"]) > 300000) authCryptoAssets.push(response.url());
+    if (isOpaque(response)) authCryptoAssets.push(response.url());
     if (response.headers()["content-type"]?.includes("application/json")) {
       void response.json().then(body => {
         if (typeof body?.code === "string") authOutcomeCodes.push(body.code);
@@ -831,6 +834,7 @@ try {
   const currentField = authPage.getByLabel("Current password");
   const nextField = authPage.getByLabel("New password");
   const backToDashboard = authPage.getByRole("link", { name: /Dashboard/ });
+  await checkFaviconLinks(authPage);
   for (const theme of ["light", "dark"]) {
     await currentField.waitFor();
     if (await authPage.evaluate(() => getComputedStyle(document.documentElement).colorScheme) !== theme)
@@ -838,8 +842,6 @@ try {
     for (const width of [1280, 320]) {
       await authPage.setViewportSize({ width, height: 800 });
       await assertFitsViewport(authPage, "Change password");
-      // The standalone account screen only displays the brand in the tab.
-      await checkFavicons(authPage);
     }
     if (theme === "light") {
       await backToDashboard.press("Enter");

@@ -725,7 +725,8 @@ func testPausedWebhookDoesNotExportOrHydrateUnpublishableTree(t *testing.T, prov
 	var outcome struct {
 		Code string `json:"code"`
 		Data []struct {
-			deployment
+			Error  string `json:"error"`
+			JobID  string `json:"latestJobId"`
 			Latest string `json:"latestJobStatus"`
 		} `json:"data"`
 	}
@@ -738,7 +739,7 @@ func testPausedWebhookDoesNotExportOrHydrateUnpublishableTree(t *testing.T, prov
 	if len(deployments) != 1 || deployments[0].Error == "" {
 		t.Fatal("paused webhook erased failed manual publication warning")
 	}
-	if deployments[0].Latest != "noop" {
+	if deployments[0].Latest != "noop" || deployments[0].JobID != jobs[0].ID {
 		t.Fatalf("latest job should report no change independently of the deployment warning: %+v", deployments)
 	}
 	if after, err := identity(f.app.deploymentPath(id)); err != nil || after != before {

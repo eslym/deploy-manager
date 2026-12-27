@@ -251,7 +251,7 @@
 							{:else}
 								<p>No live release</p>
 							{/if}
-							<LatestJob deploymentId={item.id} />
+							<LatestJob {projectId} deploymentId={item.id} />
 						</div>
 						<div class="state">
 							<p class="publication">

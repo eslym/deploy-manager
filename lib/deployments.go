@@ -59,6 +59,7 @@ type deployment struct {
 	automatic        bool
 	automationEpoch  int64
 	LiveCommit       string    `json:"liveCommit,omitempty"`
+	LatestJobID      string    `json:"latestJobId,omitempty"`
 	LatestJobStatus  jobStatus `json:"latestJobStatus,omitempty"`
 	LiveDev          uint64    `json:"-"`
 	LiveIno          uint64    `json:"-"`
@@ -1549,7 +1550,7 @@ func (a *App) listDeployments(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := a.db.QueryContext(r.Context(), `
 		WITH ranked AS (
-			SELECT deployment_id,status,row_number() OVER (
+			SELECT deployment_id,id,status,row_number() OVER (
 				PARTITION BY deployment_id ORDER BY created_at DESC,id DESC
 			) AS position FROM deployment_jobs
 		)
@@ -1557,7 +1558,7 @@ func (a *App) listDeployments(w http.ResponseWriter, r *http.Request) {
 			COALESCE(NULLIF(d.error,''),
 				(SELECT last_error FROM publication_cleanup c WHERE c.deployment_id=d.id ORDER BY c.not_before LIMIT 1),
 				(SELECT last_error FROM deployment_deletions x WHERE x.deployment_id=d.id),''),
-			d.created_at,d.updated_at,d.automation_paused,d.publication_name,COALESCE(j.status,'')
+			d.created_at,d.updated_at,d.automation_paused,d.publication_name,COALESCE(j.id,''),COALESCE(j.status,'')
 		FROM deployments d LEFT JOIN ranked j ON j.deployment_id=d.id AND j.position=1
 		ORDER BY d.created_at,d.id`)
 	if err != nil {
@@ -1570,7 +1571,7 @@ func (a *App) listDeployments(w http.ResponseWriter, r *http.Request) {
 		var d deployment
 		var publicationName string
 		var c, u int64
-		if err = rows.Scan(&d.ID, &d.ProjectID, &d.Name, &d.Commit, &d.TargetKind, &d.TargetName, &d.LiveCommit, &d.Status, &d.Error, &c, &u, &d.AutomationPaused, &publicationName, &d.LatestJobStatus); err != nil || !validStoredPublicationName(publicationName, d.ID) {
+		if err = rows.Scan(&d.ID, &d.ProjectID, &d.Name, &d.Commit, &d.TargetKind, &d.TargetName, &d.LiveCommit, &d.Status, &d.Error, &c, &u, &d.AutomationPaused, &publicationName, &d.LatestJobID, &d.LatestJobStatus); err != nil || !validStoredPublicationName(publicationName, d.ID) {
 			writeOutcomeError(w, http.StatusInternalServerError, "service.internal_error", "Operation could not be completed.")
 			return
 		}

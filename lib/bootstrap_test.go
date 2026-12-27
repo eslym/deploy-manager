@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -91,7 +92,11 @@ func TestSetupGrantPersistsAndIsSingleUse(t *testing.T) {
 	if protocolMethod.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET protocol endpoint status = %d, want 405", protocolMethod.Code)
 	}
-	assetURL := strings.Split(strings.Split(res.Body.String(), "href=\"")[1], "\"")[0]
+	entry := regexp.MustCompile(`href="(/_app/immutable/entry/start\.[^"]+\.js)"`).FindStringSubmatch(res.Body.String())
+	if entry == nil {
+		t.Fatal("registration shell did not link the hashed startup script")
+	}
+	assetURL := entry[1]
 	asset := httptest.NewRecorder()
 	assetReq := httptest.NewRequest(http.MethodGet, assetURL, nil)
 	app.Handler().ServeHTTP(asset, assetReq)
