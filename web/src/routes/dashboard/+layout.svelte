@@ -7,6 +7,7 @@
 		HardDrive,
 		KeyRound,
 		LayoutGrid,
+		LoaderCircle,
 		LockKeyhole,
 		LogOut,
 		Menu,
@@ -15,6 +16,7 @@
 		Sun
 	} from '@lucide/svelte';
 	import { onMount } from 'svelte';
+	import { showDialog } from '../../lib/modal.js';
 	import { sdk } from '../../lib/sdk/index.js';
 	import type { LayoutProps } from './$types';
 
@@ -78,7 +80,7 @@
 		open = null;
 		document.getElementById('account-trigger')?.focus();
 		busy = true;
-		status = 'Signing out…';
+		status = '';
 		try {
 			await sdk.auth.logout();
 			await goto('/login', { replaceState: true });
@@ -152,19 +154,42 @@
 					<div class="menu">
 						<div class="caption">Administrator</div>
 						<a href="/account/password"><LockKeyhole size={16} />Change password</a>
-						<button onclick={logout} disabled={busy}
-							><LogOut size={16} />{busy ? 'Signing out…' : 'Sign out'}</button
-						>
+						<button onclick={logout} disabled={busy}><LogOut size={16} />Sign out</button>
 					</div>
 				{/if}
 			</div>
 		</div>
 		<div role="status">{status}</div>
 	</header>
+	{#if busy}
+		<dialog
+			class="app-modal"
+			aria-labelledby="logout-title"
+			{@attach showDialog}
+			oncancel={(event) => event.preventDefault()}
+		>
+			<LoaderCircle
+				size={20}
+				color="var(--accent)"
+				class="motion-safe:animate-spin"
+				aria-hidden="true"
+			/>
+			<span id="logout-title">Signing out…</span>
+		</dialog>
+	{/if}
 	{@render children()}
 </div>
 
 <style>
+	dialog {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		padding: 20px 24px;
+		background: var(--paper);
+		color: var(--fg);
+		border: 1px solid var(--line);
+	}
 	.dashboard :global(> main) {
 		padding: 42px 0 80px;
 	}
